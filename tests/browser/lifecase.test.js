@@ -25,10 +25,17 @@ async function fixture(t,installed=false,agendaFixture=false) {
   if (installed) await context.addInitScript(()=>{Object.defineProperty(navigator,'standalone',{value:true});});
   let allowed=false,ready=false,logins=0,refreshes=0,patches=0,confirmScope;
   let row=structuredClone(baseRecord);
-  const writes=[],errors=[],calendarWrites=[],AI=[];
+  const writes=[],errors=[],calendarWrites=[],AI=[],scanWrites=[];
   const day = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'}).format(new Date());
   const shift={...baseRecord,id:'30000000-0000-4000-8000-000000000001',section:'Kalender',
     fields:{ title:'Schicht Testfiliale', date:day, time:'10:30', endTime:'17:00', kind:'Schicht', status:'Offen' }};
+  const caseId='50000000-0000-4000-8000-000000000001';
+  const cases=[
+    {...baseRecord,id:caseId,section:'Fälle',fields:{title:'Ausbildung'}},
+    {...baseRecord,id:'50000000-0000-4000-8000-000000000002',section:'Fälle',fields:{title:'Wohnen'}},
+  ];
+  const future = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'})
+    .format(new Date(Date.now()+3*86400000));
   const suggested={id:'40000000-0000-4000-8000-000000000001',provider:'microsoft',intake_key:'fixture',
     details:{title:'Unbestätigtes Gespräch',date:day,time:'15:00',endTime:'',reason:'Startzeit bitte prüfen',evidence:'Beispielbeleg: Für das Gespräch wäre 15 Uhr möglich.'}};
   const user={id:userId,email:account,role:'authenticated',aud:'authenticated',user_metadata:{},app_metadata:{}};
@@ -55,6 +62,12 @@ async function fixture(t,installed=false,agendaFixture=false) {
     if (url.pathname==='/auth/v1/user') return json(route,user);
     if (url.pathname==='/rest/v1/lifecase_records'){
       const single=url.searchParams.has('id');
+      if (agendaFixture==='scan' && req.method()==='POST') {
+        const incoming=req.postDataJSON();
+        const created={...baseRecord,...incoming,id:'60000000-0000-4000-8000-'+String(scanWrites.length+1).padStart(12,'0')};
+        scanWrites.push(created);
+        return json(route,created);
+      }
       if (req.method()==='PATCH') {
         patches++;
         if (patches===1) {
@@ -64,9 +77,9 @@ async function fixture(t,installed=false,agendaFixture=false) {
         assert.equal(url.searchParams.get('revision'),'eq.2');
         row={...row,...req.postDataJSON(),revision:3};return json(route,[row]);
       }
-      return json(route,single?row:agendaFixture?[row,shift]:[row]);
+      return json(route,single?row:agendaFixture==='scan'?[row,...cases,...scanWrites]:agendaFixture?[row,shift]:[row]);
     }
-    if (url.pathname.endsWith('/lifecase_appointment_suggestions') && agendaFixture) return json(route,[suggested]);
+    if (url.pathname.endsWith('/lifecase_appointment_suggestions') && agendaFixture) return json(route,agendaFixture==='multiple'?[suggested,{...suggested,id:'40000000-0000-4000-8000-000000000002',details:{...suggested.details,title:'Zweiter Vorschlag',time:'16:00'}}]:[suggested]);
     if (url.pathname.includes('/rpc/') && req.method()==='POST') calendarWrites.push(req.postDataJSON());
     if (url.pathname.startsWith('/rest/v1/')) return json(route,[]);
     if (url.pathname.endsWith('/lifecase-connect')){
@@ -105,7 +118,7 @@ async function fixture(t,installed=false,agendaFixture=false) {
     await page.getByRole('textbox',{name:'Deine Nachricht'}).fill(text);
     await page.getByRole('button',{name:'Nachricht senden'}).click();
   };
-  return {page,context,writes,errors,calendarWrites,AI,ask,get row(){return row;},get logins(){return logins;},get refreshes(){return refreshes;},get patches(){return patches;},
+  return {page,context,writes,errors,calendarWrites,AI,scanWrites,caseId,future,ask,get row(){return row;},get logins(){return logins;},get refreshes(){return refreshes;},get patches(){return patches;},
     grant:()=>{assert.equal(ready,true);assert.equal(confirmScope.separateWindow,true);allowed=true;}};
 }
 test('shared iPhone-sized browser tab keeps its draft and login through provider consent',async t=>{
@@ -175,4 +188,73 @@ test('the app asks about an unresolved mail proposal and separates it from the d
   await f.page.getByText(/Beispielbeleg: Für das Gespräch/).waitFor();
   assert.deepEqual(f.calendarWrites,[]);
   assert.deepEqual(f.errors,[]);
+});
+
+test('a typed answer opens the original mail proposal with a correction but does not save it', async t => {
+  const f=await fixture(t,false,true);
+  await f.page.locator('[data-assistant]').first().click();
+  await f.page.getByText('Ein Mailtermin braucht deine Prüfung:').waitFor();
+  await f.page.getByRole('textbox',{name:'Deine Nachricht'}).fill('Nein, um 14:30');
+  await f.page.getByRole('button',{name:'Nachricht senden'}).click();
+  await f.page.getByText(/Beispielbeleg: Für das Gespräch/).waitFor();
+  assert.equal(await f.page.locator('input[name=time]').inputValue(),'14:30');
+  assert.equal(await f.page.locator('input[name=endTime]').inputValue(),'');
+  assert.deepEqual(f.AI,[]);
+  assert.deepEqual(f.calendarWrites,[]);
+});
+
+test('short replies with multiple pending proposals ask which one and never choose silently', async t => {
+  const f=await fixture(t,false,'multiple');
+  await f.page.locator('[data-assistant]').first().click();
+  await f.page.getByText('Ein Mailtermin braucht deine Prüfung:').waitFor();
+  await f.page.getByRole('textbox',{name:'Deine Nachricht'}).fill('Ja');
+  await f.page.getByRole('button',{name:'Nachricht senden'}).click();
+  await f.page.getByText(/Welchen Mailtermin meinst du/).waitFor();
+  await f.page.getByText(/Zweiter Vorschlag/).waitFor();
+  assert.deepEqual(f.AI,[]);
+  assert.deepEqual(f.calendarWrites,[]);
+});
+
+async function documentScan(f,text) {
+  await f.page.getByRole('button',{name:'Mehr',exact:true}).click();
+  await f.page.locator('[data-view="Scannen"]:visible').first().click();
+  await f.page.getByRole('button',{name:'Dokument scannen'}).click();
+  await f.page.getByLabel('Text einfügen').fill(text);
+  await f.page.getByRole('button',{name:'Texterkennung starten'}).click();
+}
+
+test('a letter proposes its evidenced deadline and dossier, with no write before review', async t => {
+  const f=await fixture(t,false,'scan');
+  await documentScan(f,'Ausbildung\nBitte Unterlagen spätestens am '+f.future+' einreichen.');
+  await f.page.getByText('Vorgeschlagenes Dossier prüfen').waitFor();
+  assert.equal(await f.page.locator('select[name=caseId]').inputValue(),f.caseId);
+  assert.equal(await f.page.getByLabel('Fristdatum').inputValue(),f.future);
+  await f.page.getByText(/Bitte Unterlagen spätestens am/).waitFor();
+  assert.deepEqual(f.scanWrites,[]);
+  await f.page.getByRole('button',{name:'In LifeCase speichern'}).click();
+  await f.page.getByText('Ein Eintrag wurde im Kalender gespeichert.').waitFor();
+  assert.equal(f.scanWrites.length,1);
+  assert.deepEqual(f.scanWrites[0].fields.caseIds,[f.caseId]);
+  assert.equal(f.scanWrites[0].fields.kind,'Frist');
+  assert.match(f.scanWrites[0].fields.notes,/Bitte Unterlagen/);
+});
+
+test('the generic scan imports clearly recognised own shifts without entering the dossier flow', async t => {
+  const f=await fixture(t,false,'scan');
+  await documentScan(f,'Mein Arbeitsplan\n'+f.future+' 10:30–18:00');
+  await f.page.getByText('Ein Eintrag wurde im Kalender gespeichert.').waitFor();
+  assert.equal(await f.page.locator('select[name=caseId]').count(),0);
+  assert.equal(f.scanWrites.length,1);
+  assert.deepEqual([f.scanWrites[0].fields.kind,f.scanWrites[0].fields.time,f.scanWrites[0].fields.intakeSource],['Schicht','10:30','Arbeitsplan']);
+  assert.equal(f.scanWrites[0].fields.caseIds,undefined);
+});
+
+test('a relative deadline and two possible dossiers remain unanswered until the user chooses', async t => {
+  const f=await fixture(t,false,'scan');
+  await documentScan(f,'Ausbildung und Wohnen\nBitte reichen Sie das Schreiben innert 10 Tagen ab Erhalt ein.');
+  await f.page.getByText(/Welches Dossier passt zu diesem Dokument/).waitFor();
+  await f.page.getByText(/Welches Datum gilt/).waitFor();
+  assert.equal(await f.page.locator('select[name=caseId]').inputValue(),'');
+  assert.equal(await f.page.getByLabel('Fristdatum').inputValue(),'');
+  assert.deepEqual(f.scanWrites,[]);
 });

@@ -41,8 +41,8 @@ export function shoppingPage(rows, state) {
 export function scanPage(rows) {
   const scans = rows.filter(row => isActive(row) && sectionOf(row) === 'Beweismittel' && value(row, 'scanType')).slice(0, 14);
   const cards = [
-    ['document', 'Dokument mit Termin', 'Karte, Brief oder Einladung fotografieren. Datum und Uhrzeit werden als Vorschlag übernommen.', 'camera', 'Dokument scannen'],
-    ['plan', 'Arbeitsplan', 'Arbeitsplan als Foto oder Screenshot hinzufügen und deine Schichten in den Kalender übernehmen.', 'calendar', 'Arbeitsplan hochladen'],
+    ['document', 'Dokument oder Schreiben', 'Brief, Einladung oder Arbeitsplan scannen. Termine, Fristen und mögliche Dossiers werden erkannt.', 'camera', 'Dokument scannen'],
+    ['plan', 'Arbeitsplan', 'Arbeitsplan fotografieren. Eindeutig erkannte eigene Schichten kommen direkt in den Kalender.', 'calendar', 'Arbeitsplan hochladen'],
   ];
   return heading('Scannen') + '<div class="scan-grid">' + cards.map(([mode,title,text,symbol,action]) =>
     '<article class="panel scan-card"><span class="tile-icon ' + (mode === 'plan' ? 'positive' : '') + '">' + icon(symbol, 22) +

@@ -5,9 +5,9 @@ import { itemsOf } from './daily-views.js';
 import { closeDialog, errorAt, openDialog, openRecord } from './editor.js';
 import { icon } from './icons.js';
 import { isActive, MAX_FILE, nameOf, sectionOf, sha256, shiftDate, showDate, today } from './model.js';
-import { button, esc } from './ui.js';
+import { button, esc, options } from './ui.js';
 import { detectAppointments } from '../supabase/functions/lifecase-connect/appointment-intake.js';
-import { planCandidates } from './scan-layout.js';
+import { documentDeadlines, scanDossiers, scanPlanMode, scanShifts } from './scan-intake.js';
 import { lunchLabel, shiftWorkdays } from './workday.js';
 
 const initial = () => ({ listId: '', showDone: false, rules: null, runs: [], suggestions: [], error: '', loading: false, checking: false });
@@ -162,7 +162,7 @@ export function makeDaily(ctx, getAccounts) {
       '<p class="hint">Das Foto wird auf diesem Gerät gelesen. Beim Speichern wird es deinem privaten Dokumentenspeicher hinzugefügt.</p>' +
       '<p class="scan-progress hint" role="status"></p>' + failureBox;
     const form = openDialog(plan ? 'Arbeitsplan hochladen' : 'Dokument scannen', body, button('Abbrechen', 'close') +
-      submit('Texterkennung starten', 'camera'), true).querySelector('form');
+      submit(plan ? 'Schichten erkennen und übernehmen' : 'Texterkennung starten', 'camera'), true).querySelector('form');
     onSubmit(form, async fields => {
       const camera = fields.get('camera');
       const image = fields.get('image');
@@ -192,38 +192,75 @@ export function makeDaily(ctx, getAccounts) {
       }
       if (epoch !== ctx.epoch() || !form.isConnected || !form.closest('dialog').open) return;
       const base = new Date(reference + 'T12:00:00Z');
-      const candidates = plan ? planCandidates(result, base, { team, employee }) :
-        detectAppointments({ body: result.text, mode: 'scan', reference: base });
-      if (team && !candidates.length && !warned) warned = 'Die Zeile mit deinem Namen konnte den Datumsüberschriften nicht sicher zugeordnet werden. Ergänze deine Schichten hier.';
-      await showScanReview({ plan, file, reference, candidates, warned, epoch });
+      const routePlan = plan || scanPlanMode(result, file?.name);
+      if (routePlan) {
+        const match = scanShifts(result, base, { explicit:plan, team, employee:employee || ctx.name(), today:today() });
+        const scan = { plan:true, file, reference, candidates:match.candidates, warned, epoch, result, base, team, employee,
+          needsIdentity:match.needsIdentity || !match.candidates.length };
+        const existing = ctx.rows().filter(row => isActive(row) && sectionOf(row) === 'Kalender' && row.fields.kind === 'Schicht');
+        const same = (e, c) => e.fields.date === c.date && e.fields.time === c.time && e.fields.endTime === c.endTime;
+        const conflict = match.candidates.some(c => existing.some(e => e.fields.date === c.date && !same(e,c)));
+        if (!warned && !conflict && match.automatic) {
+          const shifts = match.candidates.filter(c => !existing.some(e => same(e,c))).map(c => ({
+            ...c, title:'Schicht', endDate:c.endTime < c.time ? shiftDate(c.date,1) : '', kind:'Schicht', status:'Offen', location:'',
+          }));
+          if (!shifts.length) { closeDialog(); ctx.notify('Diese Schichten stehen bereits im Kalender.'); return; }
+          progress.textContent = 'Eindeutige Schichten werden eingetragen …';
+          await persistScan(scan, shifts, false, '');
+          return;
+        }
+        if (conflict && !scan.warned) scan.warned = 'An mindestens einem Tag gibt es schon eine andere Schicht. Prüfe zuerst, welche Zeiten gelten.';
+        if (scan.needsIdentity && !scan.warned) scan.warned = 'Welche Zeile im Arbeitsplan ist deine? Gib deinen Namen wie im Plan ein oder ergänze die Schichten von Hand.';
+        await showScanReview(scan);
+        return;
+      }
+      const deadlines = documentDeadlines(result.text, base);
+      const lineSet = new Set(deadlines.map(d=>d.evidence));
+      const candidates = [...deadlines, ...detectAppointments({ body:result.text, mode:'scan', reference:base })
+        .filter(item => !item.evidence.split(' · ').some(line => lineSet.has(line.slice(0,400))))].slice(0,16);
+      await showScanReview({ plan:false, file, reference, candidates, warned, epoch, result,
+        dossier:scanDossiers(ctx.rows(), result.text, file?.name) });
     });
   }
   async function showScanReview(scan) {
     const title = scan.plan ? 'Migros · Schicht' : 'Termin aus Dokument';
-    const evidence = scan.candidates.map(row => row.evidence).filter(Boolean).slice(0, 16);
+    const details = scan.dossier;
+    const folder = details?.pool.length ? '<label class="input-wrap wide">' +
+      (details.suggested ? 'Vorgeschlagenes Dossier prüfen' : 'Welches Dossier passt zu diesem Dokument?') +
+      '<select name="caseId" required>' + options([['','Bitte auswählen'],['none','Ohne Dossier ablegen'],
+        ...[...details.pool].sort((a,b) => Number(details.matches.includes(b))-Number(details.matches.includes(a)))
+          .map(row=>[row.id,nameOf(row)])], details.suggested) + '</select></label>' : '';
+    const who = scan.needsIdentity ? '<div class="form-grid">' + input('scanEmployee','Dein Name im Arbeitsplan',scan.employee || ctx.name(),
+      'maxlength="80"') + button('Meine Zeile suchen','scan-find-employee','','search') + '</div>' : '';
     const body = (scan.warned ? '<p class="banner">' + esc(scan.warned) + '</p>' : '') +
       '<p>' + (scan.candidates.length ? 'Prüfe die erkannten Angaben und entferne Einträge, die du nicht übernehmen möchtest.' :
         'Es wurden keine eindeutigen Angaben erkannt. Du kannst einen Eintrag ergänzen oder das Foto als Dokument ablegen.') + '</p>' +
       input('location', scan.plan ? 'Filiale / Ort' : 'Ort', scan.candidates.find(row => row.location)?.location ?? '', 'maxlength="120"') +
-      '<div id="scan-rows"></div>' + (scan.plan ? '<div id="scan-breaks" aria-live="polite"></div>' : '') + '<div class="actions">' + button(scan.plan ? 'Schicht hinzufügen' : 'Termin hinzufügen', 'scan-add-line', '', 'plus') + '</div>' +
-      (evidence.length ? '<details><summary>Erkannte Textstellen</summary><div class="mail-content">' + esc(evidence.join('\n')) + '</div></details>' : '') +
+      folder + who + '<div id="scan-rows"></div>' + (scan.plan ? '<div id="scan-breaks" aria-live="polite"></div>' : '') +
+      '<div class="actions">' + button(scan.plan ? 'Schicht hinzufügen' : 'Termin hinzufügen', 'scan-add-line', '', 'plus') +
+      (scan.plan ? '' : button('Frist hinzufügen','scan-add-deadline','','plus')) + '</div>' +
       (scan.file ? '<label class="check"><input type="checkbox" name="keepOriginal" checked> Foto im privaten Dokumentenspeicher ablegen</label>' : '') + failureBox;
-    const form = openDialog(scan.plan ? 'Schichten prüfen' : 'Termin prüfen', body, button('Abbrechen', 'close') + submit('In LifeCase speichern'), true).querySelector('form');
+    const form = openDialog(scan.plan ? 'Schichten prüfen' : 'Dokument und Angaben prüfen', body, button('Abbrechen', 'close') + submit('In LifeCase speichern'), true).querySelector('form');
     const rows = form.querySelector('#scan-rows');
     const add = (row = {}) => {
       if (rows.children.length >= 31) return;
       const card = document.createElement('fieldset');
       card.className = 'scan-line form-grid';
-      card.innerHTML = '<legend>' + (scan.plan ? 'Schicht' : 'Termin') + '</legend>' +
-        input('title', 'Titel', row.title || title, 'maxlength="160" required') +
-        input('date', 'Datum', row.date || scan.reference, 'required', 'date') +
-        input('time', 'Von', row.time, scan.plan ? 'required' : '', 'time') +
-        input('endTime', 'Bis', row.endTime, scan.plan ? 'required' : '', 'time') +
+      const due = row.kind === 'Frist';
+      card.dataset.scanKind = scan.plan ? 'Schicht' : due ? 'Frist' : 'Termin';
+      card.dataset.evidence = row.evidence || '';
+      card.innerHTML = '<legend>' + card.dataset.scanKind + '</legend>' +
+        (row.evidence ? '<blockquote class="mail-content wide">' + esc(row.evidence) + '</blockquote>' : '') +
+        (due && !row.date ? '<p class="hint wide">Das Fristdatum ist nicht eindeutig. Welches Datum gilt?</p>' : '') +
+        input('title', 'Titel', row.title || (due ? 'Frist aus Schreiben' : title), 'maxlength="160" required') +
+        input('date', due ? 'Fristdatum' : 'Datum', row.date || (due ? '' : scan.reference), 'required', 'date') +
+        (due ? '' : input('time', 'Von', row.time, scan.plan ? 'required' : '', 'time') +
+          input('endTime', 'Bis', row.endTime, scan.plan ? 'required' : '', 'time')) +
         '<button type="button" class="text-button" data-scan-remove-line>' + icon('close', 16) + 'Eintrag entfernen</button>';
       rows.append(card);
     };
     function valuesOf(card) {
-      const get = name => card.querySelector('[name="' + name + '"]').value.trim();
+      const get = name => card.querySelector('[name="' + name + '"]')?.value.trim() ?? '';
       return { title: get('title'), date: get('date'), time: get('time'), endTime: get('endTime') };
     }
     const workdayPreview = form.querySelector('#scan-breaks');
@@ -237,12 +274,20 @@ export function makeDaily(ctx, getAccounts) {
         icon('sun', 14) + esc(showDate(item.date) + ' · ' + lunchLabel(item.lunch)) + '</span></p>').join('');
     }
     scan.candidates.forEach(add);
-    if (!scan.candidates.length && !scan.file) add();
+    if (!scan.candidates.length && !scan.file && !scan.needsIdentity) add();
     rows.addEventListener('change', showBreaks);
     showBreaks();
     form.addEventListener('click', event => {
       const control = event.target.closest('button');
       if (control?.hasAttribute('data-scan-add-line')) add();
+      if (control?.hasAttribute('data-scan-add-deadline')) add({kind:'Frist'});
+      if (control?.hasAttribute('data-scan-find-employee')) {
+        const employee = form.elements.scanEmployee.value.trim();
+        const found = scanShifts(scan.result,scan.base,{employee,team:true,today:today()});
+        if (!found.candidates.length) { ctx.notify('Ich kann diesen Namen und die Daten nicht sicher zuordnen. Prüfe die Schreibweise oder ergänze deine Schichten.'); return; }
+        rows.replaceChildren();
+        found.candidates.forEach(add);
+      }
       if (control?.hasAttribute('data-scan-remove-line')) control.closest('fieldset').remove();
       showBreaks();
     });
@@ -256,17 +301,29 @@ export function makeDaily(ctx, getAccounts) {
           throw userError('Prüfe Titel, Datum und Uhrzeit in den gewählten Einträgen.');
         }
         const endDate = endTime && endTime < time ? shiftDate(date, 1) : '';
-        return { title, date, time, endTime, endDate, location, kind: scan.plan ? 'Schicht' : 'Termin', status: 'Offen' };
+        return { title, date, time, endTime, endDate, location, kind:card.dataset.scanKind, status:'Offen', notes:card.dataset.evidence || '' };
       });
-      if (!records.length && !keepOriginal) throw userError('Füge einen Termin hinzu oder lege das Foto ab.');
+      if (!records.length && !keepOriginal) throw userError('Füge einen Eintrag hinzu oder lege das Foto ab.');
+      const caseId = String(fields.get('caseId') ?? '').replace(/^none$/,'');
+      if (caseId && !ctx.rows().some(row=>row.id===caseId && isActive(row) && sectionOf(row)==='Fälle'))
+        throw userError('Dieses Dossier ist nicht mehr verfügbar. Wähle ein anderes Dossier.');
+      await persistScan(scan, records, keepOriginal, caseId);
+    });
+  }
+  async function persistScan(scan, records, keepOriginal, caseId) {
       const fingerprint = scan.file ? await sha256(scan.file) : await sha256(new Blob([JSON.stringify(records)]));
       if (scan.epoch !== ctx.epoch()) return;
       let documentRow;
       if (keepOriginal) {
         documentRow = await saveImportedMail({ title: (scan.plan ? 'Arbeitsplan · ' : 'Dokument · ') + scan.file.name.slice(0, 180),
           kind: 'Dokument', date: scan.reference, source: scan.plan ? 'Arbeitsplan' : 'Kamera-Scan', scanType: scan.plan ? 'plan' : 'document',
-          externalKey: 'scan:' + fingerprint + ':' + (scan.plan ? 'plan' : 'document') });
+          externalKey: 'scan:' + fingerprint + ':' + (scan.plan ? 'plan' : 'document'), ...(caseId ? {caseIds:[caseId]} : {}) });
         if (scan.epoch !== ctx.epoch()) return;
+        const priorCases = Array.isArray(documentRow.fields?.caseIds) ? documentRow.fields.caseIds : [];
+        if (caseId && !priorCases.includes(caseId)) {
+          documentRow = await saveRecord('Beweismittel',{...documentRow.fields,caseIds:[...priorCases,caseId]},documentRow);
+          if (scan.epoch !== ctx.epoch()) return;
+        }
         const originalName = scan.file.name.slice(0, 245) || 'Scan.jpg';
         const original = new File([scan.file], originalName, { type: scan.file.type });
         const item = await storeImportedOriginal(documentRow, original);
@@ -276,8 +333,9 @@ export function makeDaily(ctx, getAccounts) {
       }
       let saved = 0;
       for (const record of records) {
-        const intakeKey = ['scan', scan.plan ? 'plan' : 'document', fingerprint, record.date, record.time, record.endTime].join(':');
-        const created = await saveIntakeRecord({ ...record, intakeKey, intakeSource: scan.plan ? 'Arbeitsplan' : 'Kamera-Scan',
+        const type = record.kind === 'Frist' ? 'frist:' + await sha256(new Blob([record.title, record.notes])) : scan.plan ? 'plan' : 'document';
+        const intakeKey = ['scan', type, fingerprint, record.date, record.time, record.endTime].join(':');
+        const created = await saveIntakeRecord({ ...record, ...(caseId ? {caseIds:[caseId]} : {}), intakeKey, intakeSource: scan.plan ? 'Arbeitsplan' : 'Kamera-Scan',
           relatedIds: documentRow ? [documentRow.id] : [] });
         if (scan.epoch !== ctx.epoch()) return;
         ctx.addRecord(created);
@@ -287,16 +345,17 @@ export function makeDaily(ctx, getAccounts) {
       ctx.notify(saved ? (saved === 1 ? 'Ein Eintrag wurde' : saved + ' Einträge wurden') + ' im Kalender gespeichert.' : 'Foto im privaten Dokumentenspeicher abgelegt.');
       if (saved) ctx.showCalendarDate(records[0].date, scan.plan ? 'Schicht' : '');
       else if (documentRow) openRecord(documentRow.id, ctx);
-    });
   }
-  function openSuggestion(id) {
+  function openSuggestion(id, correctedTime = '') {
     const item = state.suggestions.find(row => row.id === id);
-    if (!item) return;
+    if (!item) return false;
     const data = item.details;
+    const time = clock.test(correctedTime) ? correctedTime : data.time;
+    const endTime = time === data.time ? data.endTime : '';
     const form = openDialog('Terminvorschlag prüfen', (data.reason ? '<p class="banner">' + esc(data.reason) + '</p>' : '') +
       '<p class="mail-content">' + esc(data.evidence) + '</p><div class="form-grid">' + input('title', 'Titel', data.title, 'maxlength="250" required') +
-      input('date', 'Datum', data.date, 'required', 'date') + input('time', 'Um', data.time, '', 'time') +
-      input('endTime', 'Bis', data.endTime, '', 'time') + input('location', 'Ort', data.location, 'maxlength="250"') + '</div>' + failureBox,
+      input('date', 'Datum', data.date, 'required', 'date') + input('time', 'Um', time, '', 'time') +
+      input('endTime', 'Bis', endTime, '', 'time') + input('location', 'Ort', data.location, 'maxlength="250"') + '</div>' + failureBox,
       button('Verwerfen', 'suggestion-dismiss', item.id, 'close') + submit('Im Kalender speichern'), true).querySelector('form');
     onSubmit(form, async fields => {
       const record = { ...Object.fromEntries(fields), kind: 'Termin', status: 'Offen', intakeSource: item.provider,
@@ -314,6 +373,12 @@ export function makeDaily(ctx, getAccounts) {
       ctx.notify('Termin im Kalender gespeichert.');
       await load(true);
     });
+    return true;
+  }
+  async function reviewSuggestion(id, time) {
+    const epoch = ctx.epoch();
+    await load(true);
+    return epoch === ctx.epoch() && !state.error && openSuggestion(id, time);
   }
   async function checkMail() {
     if (state.checking) return;
@@ -377,5 +442,5 @@ export function makeDaily(ctx, getAccounts) {
       ctx.notify(enabled ? 'Mailprüfung aktiviert.' : 'Mailprüfung pausiert.');
     });
   }
-  return { state, reset, load, click, submitPage, changeList };
+  return { state, reset, load, reviewSuggestion, click, submitPage, changeList };
 }

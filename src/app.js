@@ -53,6 +53,7 @@ const ctx = {
   mailSuggestions: () => daily.state.suggestions,
   async refreshMailSuggestions() { await daily.load(); return !daily.state.error; },
   reviewMailSuggestion: id => daily.click({ suggestion: id }),
+  reviewMailReply: (id, time) => daily.reviewSuggestion(id, time),
   addRecord: row => { ++syncVersion; state.loading = false; state.rows = [row, ...state.rows.filter(item => item.id !== row.id)]; render(); },
   addFile: file => { ++syncVersion; state.loading = false; state.files = [file, ...state.files.filter(item => item.id !== file.id)]; },
   notify, sync,

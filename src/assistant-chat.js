@@ -1,4 +1,4 @@
-import { agendaOverlap, pendingAgenda, proposalQuestion } from './assistant-agenda.js';
+import { agendaOverlap, mailProposalReply, pendingAgenda, proposalQuestion } from './assistant-agenda.js';
 import { makeWorkspace } from './assistant-workspace.js';
 import { appointmentQuestion, careIdentity, suggestAppointment } from './appointment-care.js';
 import { openAppointmentDraft, readAppointmentDraft } from './appointment-dialogs.js';
@@ -45,9 +45,10 @@ export function makeAssistant(ctx, currentAccounts) {
   let sleepEditingDay = '';
   let agendaDay = '';
   let agendaEntries = [];
+  let showOtherMailQuestions = false;
   const add = (side, text, record = '', label = 'Eintrag ansehen', modelText = '') => { history = [...history.slice(-11), { side, text, record, label, modelText }]; };
   const workspace = makeWorkspace(ctx,add);
-  function reset() { workspace.reset(); history = []; draft = null; proposal = null; target = ''; busy = false; lastDate = ''; pendingMessage = ''; aiAvailable = null; pendingCase = null; pendingAppointment = null; lastChronicleId = ''; sleepEditingDay = ''; agendaDay = ''; agendaEntries = []; }
+  function reset() { workspace.reset(); history = []; draft = null; proposal = null; target = ''; busy = false; lastDate = ''; pendingMessage = ''; aiAvailable = null; pendingCase = null; pendingAppointment = null; lastChronicleId = ''; sleepEditingDay = ''; agendaDay = ''; agendaEntries = []; showOtherMailQuestions = false; }
 
   function openSleepQuestion() {
     const sleep = ctx.sleepCheckIn();
@@ -385,13 +386,15 @@ export function makeAssistant(ctx, currentAccounts) {
     // Only the app displays personal proposal data. It is not added to the model transcript.
     agendaEntries = entries;
   }
+  function mailQuestions() {
+    if (busy || pendingCase || pendingAppointment || proposal || draft) return [];
+    const date = agendaDay || today();
+    return pendingAgenda(ctx.mailSuggestions(), date, agendaDay ? date : shiftDate(date, 7));
+  }
   function mailQuestion() {
-    if (busy || pendingCase || pendingAppointment || proposal || draft) return '';
-    const day = today();
-    const date = agendaDay || day;
-    const items = pendingAgenda(ctx.mailSuggestions(), date, agendaDay ? date : shiftDate(date, 7));
+    const items = mailQuestions();
     if (!items.length) return '';
-    const shown = items.slice(0, agendaDay ? 3 : 1);
+    const shown = items.slice(0, (agendaDay || showOtherMailQuestions) ? 3 : 1);
     return '<div class="assistant-bubble assistant"><p>' + (agendaDay ? 'Noch nicht im Kalender:' : 'Ein Mailtermin braucht deine Prüfung:') + '</p>' +
       shown.map(item => '<p>' + esc(item.title + ' · ' + showDate(item.date) + ' · ' + item.source +
         (agendaDay && agendaOverlap(item, agendaEntries) ? ' · Mögliche Überschneidung' : '') + '\n' + proposalQuestion(item)) +
@@ -525,10 +528,37 @@ export function makeAssistant(ctx, currentAccounts) {
       const text = field.value.trim();
       if (!text) return;
       const question = shownSleep;
+      const mail = mailQuestions();
+      const reply = mail.length ? mailProposalReply(text) : null;
+      if (reply) {
+        field.value = '';
+        pendingMessage = '';
+        add('user', text, '', '', 'Der Nutzer hat eine lokale Rückfrage zu einem Mailvorschlag beantwortet.');
+        if (reply.time && question && !reply.explicitMail && !/^nein[, ]/i.test(text)) {
+          add('assistant', 'Meinst du die Aufstehzeit oder den Mailtermin? Schreib zum Beispiel «Mailtermin: 14:30» oder wähle den Vorschlag.');
+          draw();
+          return;
+        }
+        if (mail.length !== 1) {
+          showOtherMailQuestions = true;
+          add('assistant', 'Welchen Mailtermin meinst du? Öffne den passenden Vorschlag über «Vorschlag und Quelle prüfen».');
+          draw();
+          return;
+        }
+        if (reply.action === 'leave') {
+          add('assistant', 'Der Vorschlag bleibt offen. Ich habe nichts im Kalender eingetragen.');
+          draw();
+          return;
+        }
+        return run(async epoch => {
+          const opened = await ctx.reviewMailReply(mail[0].id, reply.time ?? '');
+          if (!opened && epoch === ctx.epoch()) add('assistant', 'Der Vorschlag ist gerade nicht verfügbar. Prüfe ihn unter «Terminprüfung».');
+        });
+      }
       const answer = readSleepReply(text, question?.plan.morning);
       if (!answer && aiAvailable === null) return;
       workspace.clear();
-      agendaDay = ''; agendaEntries = [];
+      agendaDay = ''; agendaEntries = []; showOtherMailQuestions = false;
       field.value = '';
       pendingMessage = '';
       add('user', text);

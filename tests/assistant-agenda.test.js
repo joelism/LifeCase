@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { agendaOverlap, pendingAgenda, proposalQuestion } from '../src/assistant-agenda.js';
+import { agendaOverlap, mailProposalReply, pendingAgenda, proposalQuestion } from '../src/assistant-agenda.js';
 
 test('mail proposals stay separate from the agenda and retain their source', () => {
   const rows = [
@@ -16,4 +16,13 @@ test('mail proposals stay separate from the agenda and retain their source', () 
   assert.match(proposalQuestion({...items[1],reason:'Absage oder Verschiebung'}),/geändert/);
   assert.equal(agendaOverlap(items[1],[{kind:'Schicht',state:'Offen',date:'2026-12-03',time:'10:30',endTime:'17:30'}]),true);
   assert.equal(agendaOverlap(items[0],[{kind:'Schicht',state:'Offen',date:'2026-12-03',time:'10:30',endTime:'17:30'}]),false);
+});
+
+test('only a short, unambiguous local mail reply is understood as a time correction', () => {
+  assert.deepEqual(mailProposalReply('Ja'),{action:'review'});
+  assert.deepEqual(mailProposalReply('Nein, um 14:30'),{action:'review',time:'14:30',explicitMail:false});
+  assert.deepEqual(mailProposalReply('Mailtermin: 9 Uhr'),{action:'review',time:'09:00',explicitMail:true});
+  assert.deepEqual(mailProposalReply('Nein'),{action:'leave'});
+  assert.equal(mailProposalReply('Kannst du um 14:30 einen neuen Termin eintragen?'),null);
+  assert.equal(mailProposalReply('24:00'),null);
 });
