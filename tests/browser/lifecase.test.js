@@ -37,7 +37,7 @@ async function fixture(t,installed=false,agendaFixture=false) {
   const future = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'})
     .format(new Date(Date.now()+3*86400000));
   const suggested={id:'40000000-0000-4000-8000-000000000001',provider:'microsoft',intake_key:'fixture',
-    details:{title:'Unbestätigtes Gespräch',date:day,time:'15:00',endTime:'',reason:'Startzeit bitte prüfen',evidence:'Beispielbeleg: Für das Gespräch wäre 15 Uhr möglich.'}};
+    details:{title:'Unbestätigtes Gespräch',date:day,time:agendaFixture==='typo'?'18:00':'15:00',endTime:'',reason:'Startzeit bitte prüfen',evidence:'Beispielbeleg: Für das Gespräch wäre 15 Uhr möglich.'}};
   const user={id:userId,email:account,role:'authenticated',aud:'authenticated',user_metadata:{},app_metadata:{}};
   const payload=Buffer.from(JSON.stringify({sub:userId,aal:'aal2',exp:Math.round(Date.now()/1000)+3600})).toString('base64url');
   const session={access_token:'eyJhbGciOiJub25lIn0.'+payload+'.fixture',refresh_token:'fixture-refresh',
@@ -257,4 +257,16 @@ test('a relative deadline and two possible dossiers remain unanswered until the 
   assert.equal(await f.page.locator('select[name=caseId]').inputValue(),'');
   assert.equal(await f.page.getByLabel('Fristdatum').inputValue(),'');
   assert.deepEqual(f.scanWrites,[]);
+});
+
+test('the exact natural correction from an iPhone chat opens the right mail draft', async t => {
+  const f=await fixture(t,false,'typo');
+  await f.page.locator('[data-assistant]').first().click();
+  await f.page.getByText(/Startzeit von 18:00 Uhr/).waitFor();
+  await f.page.getByRole('textbox',{name:'Deine Nachricht'}).fill('nein der termin ist un 15 Uhr');
+  await f.page.getByRole('button',{name:'Nachricht senden'}).click();
+  await f.page.getByText(/Beispielbeleg: Für das Gespräch/).waitFor();
+  assert.equal(await f.page.locator('input[name=time]').inputValue(),'15:00');
+  assert.deepEqual(f.AI,[]);
+  assert.deepEqual(f.calendarWrites,[]);
 });

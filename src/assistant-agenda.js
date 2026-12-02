@@ -34,8 +34,11 @@ export function mailProposalReply(text) {
   const message = String(text ?? '').trim();
   if (/^(?:nein(?:,? danke)?|nicht jetzt)[.!]*$/iu.test(message)) return { action: 'leave' };
   if (/^(?:ja(?:,? (?:bitte|genau|stimmt))?|stimmt|korrekt)[.!]*$/iu.test(message)) return { action: 'review' };
-  const time = /^(?:(?:ja|nein),?\s+)?(?:(?:für den )?mailtermin[: ,]+)?(?:(?:erst|doch|stattdessen)\s+)?(?:um\s+)?([01]?\d|2[0-3])(?:[:.]([0-5]\d)|\s+uhr)(?:\s+uhr)?(?:\s+stimmt)?[.!]*$/iu.exec(message);
+  // Natural corrections may repeat the subject or contain a mobile-keyboard typo.
+  const subject = /^(?:(?:ja|nein)[,.:]?\s+)?(?:(?:der |dieser |mein |das )?(?:mailtermin|termin|gespräch)\s+(?:ist|beginnt|startet|findet)\b|(?:für den )?mailtermin[: ,]+)\s*/iu;
+  const explicitMail = subject.test(message);
+  const body = explicitMail ? message.replace(subject, '') : message;
+  const time = /^(?:(?:ja|nein),?\s+)?(?:(?:erst|doch|stattdessen)\s+)?(?:(?:um|un)\s+)?([01]?\d|2[0-3])(?:[:.]([0-5]\d)|\s+uhr)(?:\s+uhr)?(?:\s+(?:stimmt|statt))?[.!]*$/iu.exec(body);
   if (!time) return null;
-  return { action: 'review', time: time[1].padStart(2,'0') + ':' + (time[2] ?? '00'),
-    explicitMail: /\bmailtermin\b/iu.test(message) };
+  return { action: 'review', time: time[1].padStart(2,'0') + ':' + (time[2] ?? '00'), explicitMail };
 }

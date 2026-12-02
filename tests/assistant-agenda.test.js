@@ -21,6 +21,9 @@ test('mail proposals stay separate from the agenda and retain their source', () 
 test('only a short, unambiguous local mail reply is understood as a time correction', () => {
   assert.deepEqual(mailProposalReply('Ja'),{action:'review'});
   assert.deepEqual(mailProposalReply('Nein, um 14:30'),{action:'review',time:'14:30',explicitMail:false});
+  assert.deepEqual(mailProposalReply('nein der termin ist un 15 Uhr'),{action:'review',time:'15:00',explicitMail:true});
+  assert.deepEqual(mailProposalReply('Das Gespräch findet um 15.30 Uhr statt.'),{action:'review',time:'15:30',explicitMail:true});
+  assert.equal(mailProposalReply('Mein neuer Termin ist um 15 Uhr'),null);
   assert.deepEqual(mailProposalReply('Mailtermin: 9 Uhr'),{action:'review',time:'09:00',explicitMail:true});
   assert.deepEqual(mailProposalReply('Nein'),{action:'leave'});
   assert.equal(mailProposalReply('Kannst du um 14:30 einen neuen Termin eintragen?'),null);
