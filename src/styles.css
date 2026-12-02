@@ -611,12 +611,27 @@ dialog:has(.assistant-thread) .dialog-head h2{font-size:19px}
 
 /* Today is a single agenda, not a grid of shortcut cards. */
 .today-focus{width:min(100%,700px);margin:0 auto}
-.focus-heading{display:flex;justify-content:space-between;align-items:end;gap:12px;margin:10px 0 27px}
+/* A compact welcome keeps the date and capture action together. */
+.focus-heading{
+ position:relative;isolation:isolate;overflow:hidden;display:flex;justify-content:space-between;align-items:end;
+ gap:12px;margin:2px 0 16px;padding:20px 22px;min-height:134px;border:1px solid #2c4878;border-radius:21px;
+ background:#14284e;color:#fff;
+}
+.focus-heading::before{
+ content:"";position:absolute;z-index:-1;pointer-events:none;inset:0;
+ background:radial-gradient(ellipse at 87% 12%,#2a4778 0,transparent 66%);
+}
+.focus-heading::after{
+ content:"";position:absolute;z-index:-1;pointer-events:none;right:-28px;top:-85px;width:236px;height:236px;
+ border:1px solid #aac6ff34;border-radius:50%;box-shadow:0 0 0 22px #9cbbfb11,0 0 0 48px #9cbbfb0a;
+}
 .focus-heading>div{min-width:0;overflow-wrap:anywhere}
-.focus-heading time{display:block;color:var(--muted);font-size:13px;font-weight:650;text-transform:capitalize}
-.focus-heading h1{font-size:clamp(44px,6vw,64px);line-height:1.05;letter-spacing:-.06em;margin:5px 0}
-.focus-heading p{color:var(--muted);font-size:15px;margin-top:5px}
-.focus-heading>.button{flex:none}
+.focus-heading time{display:block;color:#dce8ff;font-size:12px;font-weight:650;text-transform:capitalize}
+.focus-heading h1{font-size:clamp(37px,5vw,48px);line-height:1.05;letter-spacing:-.053em;margin:5px 0}
+.focus-heading p{color:#e1ebff;font-size:14px;margin-top:5px}
+.focus-heading>.button.primary{flex:none;background:#fff;border-color:#fff;color:#213b6a;min-height:44px;padding-inline:13px}
+.focus-heading>.button.primary:hover{background:#e9f0ff;border-color:#e9f0ff;color:#14284e}
+.focus-heading>.button:focus-visible{outline-color:#bfd1ff}
 .focus-agenda{border:1px solid var(--line);border-radius:21px;background:var(--panel);overflow:hidden}
 .focus-agenda-heading{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:12px 18px;border-bottom:1px solid var(--line)}
 .focus-agenda-heading h2{font-size:18px}
@@ -646,8 +661,11 @@ dialog:has(.assistant-thread) .dialog-head h2{font-size:19px}
 .capture-more summary{cursor:pointer;padding:8px 1px;font-weight:650;color:var(--muted)}
 .capture-more[open] .quick-grid{padding-block:5px 10px}
 @media(max-width:620px){
- .focus-heading{margin:8px 0 20px}
- .focus-heading h1{font-size:46px}
+ .focus-heading{margin:0 0 13px;padding:15px 14px 16px;min-height:114px;border-radius:18px;gap:7px}
+ .focus-heading h1{font-size:38px}
+ .focus-heading time{font-size:11.5px}
+ .focus-heading p{font-size:13px}
+ .focus-heading>.button.primary{font-size:13px;padding-inline:9px;gap:5px}
  .focus-agenda-heading{padding:8px 13px}
  .focus-entry{padding:13px;min-height:68px;grid-template-columns:55px auto minmax(0,1fr) auto;gap:8px}
  .focus-marker{width:29px;height:29px}

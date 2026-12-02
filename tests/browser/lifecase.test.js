@@ -280,6 +280,9 @@ test('new layout gives iPhone-sized screens direct everyday actions and a keyboa
   await page.getByRole('heading', {name:'Tagesplan', exact:true}).waitFor();
   assert.equal(await mobile.locator('[aria-current=page]').innerText(), 'Heute');
   assert.equal(await page.locator('main section').count(), 1);
+  const welcome = page.locator('.focus-heading');
+  assert.equal(await welcome.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(20, 40, 78)');
+  assert.ok((await welcome.boundingBox()).height < 155, 'welcome stays compact on the iPhone viewport');
   assert.equal(await page.locator('.focus-entry').count(), 2);
   assert.equal(await page.locator('.focus-entry').first().getByText('09:00',{exact:true}).count(),1);
   await page.getByRole('button',{name:'1 Terminvorschlag prüfen',exact:true}).waitFor();
