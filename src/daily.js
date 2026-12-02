@@ -21,28 +21,34 @@ const hasRealDate = date => /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(
 export function makeDaily(ctx, getAccounts) {
   const state = initial();
   let lastLoad = 0;
+  let pendingLoad = null;
   let listBusy = false;
   const activeLists = () => ctx.rows().filter(row => sectionOf(row) === 'Einkaufen' && isActive(row));
   const currentList = () => activeLists().find(row => row.id === state.listId) ?? activeLists()[0];
   const refreshView = () => { if (['Terminprüfung','Übersicht'].includes(ctx.view())) ctx.render(); };
-  function reset() { lastLoad = 0; listBusy = false; Object.assign(state, initial()); }
-  async function load(force = false) {
-    if (state.loading || (!force && Date.now() - lastLoad < 120000)) return;
+  function reset() { lastLoad = 0; pendingLoad = null; listBusy = false; Object.assign(state, initial()); }
+  function load(force = false) {
+    if (pendingLoad) return pendingLoad;
+    if (!force && Date.now() - lastLoad < 120000) return Promise.resolve();
     const epoch = ctx.epoch();
     state.loading = true;
-    try {
-      const data = await dailyData();
-      if (epoch !== ctx.epoch()) return;
-      Object.assign(state, data, { error: '' });
-      lastLoad = Date.now();
-    } catch (error) {
-      if (epoch === ctx.epoch()) state.error = message(error);
-    } finally {
-      if (epoch === ctx.epoch()) {
-        state.loading = false;
-        refreshView();
+    pendingLoad = (async () => {
+      try {
+        const data = await dailyData();
+        if (epoch !== ctx.epoch()) return;
+        Object.assign(state, data, { error: '' });
+        lastLoad = Date.now();
+      } catch (error) {
+        if (epoch === ctx.epoch()) state.error = message(error);
+      } finally {
+        if (epoch === ctx.epoch()) {
+          state.loading = false;
+          pendingLoad = null;
+          refreshView();
+        }
       }
-    }
+    })();
+    return pendingLoad;
   }
   async function runForm(form, action) {
     if (form.dataset.busy) return;

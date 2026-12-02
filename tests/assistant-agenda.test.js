@@ -1,0 +1,19 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { agendaOverlap, pendingAgenda, proposalQuestion } from '../src/assistant-agenda.js';
+
+test('mail proposals stay separate from the agenda and retain their source', () => {
+  const rows = [
+    {id:'other',details:{date:'2026-12-02',title:'Früher'}},
+    {id:'first',provider:'microsoft',details:{date:'2026-12-03',title:'Start offen',time:'18:99'}},
+    {id:'later',provider:'google',details:{date:'2026-12-03',title:'Termin',time:'15:00',endTime:'16:00'}},
+    {id:'bad',details:{date:'2026-12-04',title:'Später'}},
+  ];
+  const items = pendingAgenda(rows,'2026-12-03');
+  assert.deepEqual(items.map(x=>[x.id,x.source,x.time]),[['first','Outlook',''],['later','Gmail','15:00']]);
+  assert.match(proposalQuestion(items[0]),/Um welche Uhrzeit/);
+  assert.match(proposalQuestion(items[1]),/15:00/);
+  assert.match(proposalQuestion({...items[1],reason:'Absage oder Verschiebung'}),/geändert/);
+  assert.equal(agendaOverlap(items[1],[{kind:'Schicht',state:'Offen',date:'2026-12-03',time:'10:30',endTime:'17:30'}]),true);
+  assert.equal(agendaOverlap(items[0],[{kind:'Schicht',state:'Offen',date:'2026-12-03',time:'10:30',endTime:'17:30'}]),false);
+});

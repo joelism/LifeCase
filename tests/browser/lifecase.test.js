@@ -19,13 +19,18 @@ after(async()=>{await browser?.close();});
 const json=(route,obj,status=200)=>route.fulfill({status,headers:{'Content-Type':'application/json; charset=utf-8','Access-Control-Allow-Origin':new URL(app).origin,'Access-Control-Allow-Headers':'*','Access-Control-Allow-Methods':'GET, POST, PATCH, OPTIONS'},body:JSON.stringify(obj)});
 const baseRecord={id:'20000000-0000-4000-8000-000000000001',section:'Einkaufen',revision:1,fields:{title:'Haushalt',items:[]},
   created_at:'2026-11-28T08:00:00Z',updated_at:'2026-11-28T08:00:00Z',archived_at:null};
-async function fixture(t,installed=false) {
+async function fixture(t,installed=false,agendaFixture=false) {
   const context=await browser.newContext({viewport:{width:390,height:844},timezoneId:'Europe/Zurich',serviceWorkers:'block'});
   t.after(()=>context.close());
   if (installed) await context.addInitScript(()=>{Object.defineProperty(navigator,'standalone',{value:true});});
   let allowed=false,ready=false,logins=0,refreshes=0,patches=0,confirmScope;
   let row=structuredClone(baseRecord);
-  const writes=[],errors=[],calendarWrites=[];
+  const writes=[],errors=[],calendarWrites=[],AI=[];
+  const day = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'}).format(new Date());
+  const shift={...baseRecord,id:'30000000-0000-4000-8000-000000000001',section:'Kalender',
+    fields:{ title:'Schicht Testfiliale', date:day, time:'10:30', endTime:'17:00', kind:'Schicht', status:'Offen' }};
+  const suggested={id:'40000000-0000-4000-8000-000000000001',provider:'microsoft',intake_key:'fixture',
+    details:{title:'Unbestätigtes Gespräch',date:day,time:'15:00',endTime:'',reason:'Startzeit bitte prüfen',evidence:'Beispielbeleg: Für das Gespräch wäre 15 Uhr möglich.'}};
   const user={id:userId,email:account,role:'authenticated',aud:'authenticated',user_metadata:{},app_metadata:{}};
   const payload=Buffer.from(JSON.stringify({sub:userId,aal:'aal2',exp:Math.round(Date.now()/1000)+3600})).toString('base64url');
   const session={access_token:'eyJhbGciOiJub25lIn0.'+payload+'.fixture',refresh_token:'fixture-refresh',
@@ -59,19 +64,22 @@ async function fixture(t,installed=false) {
         assert.equal(url.searchParams.get('revision'),'eq.2');
         row={...row,...req.postDataJSON(),revision:3};return json(route,[row]);
       }
-      return json(route,single?row:[row]);
+      return json(route,single?row:agendaFixture?[row,shift]:[row]);
     }
+    if (url.pathname.endsWith('/lifecase_appointment_suggestions') && agendaFixture) return json(route,[suggested]);
     if (url.pathname.includes('/rpc/') && req.method()==='POST') calendarWrites.push(req.postDataJSON());
     if (url.pathname.startsWith('/rest/v1/')) return json(route,[]);
     if (url.pathname.endsWith('/lifecase-connect')){
       const p=req.postDataJSON();
       switch(p.action){
         case 'status': return json(route,{accounts:{microsoft:{connected:true,available:true,email:account,accountRef:'account',mailDrafts:allowed}},callback:''});
-        case 'calendar': return json(route,{events:[]});
+        case 'calendar': return json(route,{events:agendaFixture?[{id:'outlook-appointment',provider:'microsoft',date:day,endDate:day,time:'09:00',endTime:'09:30',title:'Bestätigter Termin'}]:[]});
         case 'assistant-status': return json(route,{available:true});
         case 'assistant-briefing': return json(route,{action:'briefing',text:'Dein Überblick.',help:''});
         case 'mail': return json(route,{rows:[],next:''});
         case 'assistant': {
+          AI.push(p.messages);
+          if (agendaFixture) return json(route,{action:'agenda',date:day});
           if (p.messages.at(-1).content.includes('Freitag oder Montag')) {
             return json(route,{action:'appointment',fields:{title:'Kontrolltermin',date:'2027-01-01',time:'14:30'}});
           }
@@ -97,7 +105,7 @@ async function fixture(t,installed=false) {
     await page.getByRole('textbox',{name:'Deine Nachricht'}).fill(text);
     await page.getByRole('button',{name:'Nachricht senden'}).click();
   };
-  return {page,context,writes,errors,calendarWrites,ask,get row(){return row;},get logins(){return logins;},get refreshes(){return refreshes;},get patches(){return patches;},
+  return {page,context,writes,errors,calendarWrites,AI,ask,get row(){return row;},get logins(){return logins;},get refreshes(){return refreshes;},get patches(){return patches;},
     grant:()=>{assert.equal(ready,true);assert.equal(confirmScope.separateWindow,true);allowed=true;}};
 }
 test('shared iPhone-sized browser tab keeps its draft and login through provider consent',async t=>{
@@ -141,6 +149,30 @@ test('an ambiguous appointment makes the bundled app ask instead of saving the m
   const f=await fixture(t);
   await f.ask('Ich habe Freitag oder Montag um 14:30 einen Kontrolltermin.');
   await f.page.getByText(/An welchem der beiden Tage ist der Termin/).waitFor();
+  assert.deepEqual(f.calendarWrites,[]);
+  assert.deepEqual(f.errors,[]);
+});
+
+test('the app asks about an unresolved mail proposal and separates it from the daily agenda', async t => {
+  const f=await fixture(t,false,true);
+  await f.page.locator('[data-assistant]').first().click();
+  await f.page.getByText('Ein Mailtermin braucht deine Prüfung:').waitFor();
+  await f.page.getByText(/Stimmt die vorgeschlagene Startzeit von 15:00 Uhr/).waitFor();
+  const ask = async text => {
+    await f.page.getByRole('textbox',{name:'Deine Nachricht'}).fill(text);
+    await f.page.getByRole('button',{name:'Nachricht senden'}).click();
+  };
+  await ask('Was steht heute an?');
+  await f.page.getByText('Noch nicht im Kalender:').waitFor();
+  await f.page.getByText(/10:30 bis 17:00 · Schicht Testfiliale/).waitFor();
+  await f.page.getByText(/09:00 bis 09:30 · Bestätigter Termin \(Outlook-Kalender\)/).waitFor();
+  await f.page.getByText(/Mögliche Überschneidung/).waitFor();
+  await ask('Zeig mir den Tag noch einmal.');
+  await f.page.getByText('Noch nicht im Kalender:').waitFor();
+  assert.equal(f.AI.length,2);
+  assert.doesNotMatch(JSON.stringify(f.AI),/Unbestätigtes Gespräch|Schicht Testfiliale|Bestätigter Termin/);
+  await f.page.getByRole('button',{name:'Vorschlag und Quelle prüfen'}).click();
+  await f.page.getByText(/Beispielbeleg: Für das Gespräch/).waitFor();
   assert.deepEqual(f.calendarWrites,[]);
   assert.deepEqual(f.errors,[]);
 });

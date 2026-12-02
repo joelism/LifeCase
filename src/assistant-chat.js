@@ -1,3 +1,4 @@
+import { agendaOverlap, pendingAgenda, proposalQuestion } from './assistant-agenda.js';
 import { makeWorkspace } from './assistant-workspace.js';
 import { appointmentQuestion, careIdentity, suggestAppointment } from './appointment-care.js';
 import { openAppointmentDraft, readAppointmentDraft } from './appointment-dialogs.js';
@@ -42,9 +43,11 @@ export function makeAssistant(ctx, currentAccounts) {
   let lastChronicleId = '';
   let pendingAppointment = null;
   let sleepEditingDay = '';
+  let agendaDay = '';
+  let agendaEntries = [];
   const add = (side, text, record = '', label = 'Eintrag ansehen', modelText = '') => { history = [...history.slice(-11), { side, text, record, label, modelText }]; };
   const workspace = makeWorkspace(ctx,add);
-  function reset() { workspace.reset(); history = []; draft = null; proposal = null; target = ''; busy = false; lastDate = ''; pendingMessage = ''; aiAvailable = null; pendingCase = null; pendingAppointment = null; lastChronicleId = ''; sleepEditingDay = ''; }
+  function reset() { workspace.reset(); history = []; draft = null; proposal = null; target = ''; busy = false; lastDate = ''; pendingMessage = ''; aiAvailable = null; pendingCase = null; pendingAppointment = null; lastChronicleId = ''; sleepEditingDay = ''; agendaDay = ''; agendaEntries = []; }
 
   function openSleepQuestion() {
     const sleep = ctx.sleepCheckIn();
@@ -362,15 +365,38 @@ export function makeAssistant(ctx, currentAccounts) {
     if (epoch === ctx.epoch()) pendingCase = null;
   }
   async function showAgenda(date, epoch) {
-    const result = await agendaFor(date);
+    const [result, mailOk] = await Promise.all([agendaFor(date), ctx.refreshMailSuggestions()]);
     if (epoch !== ctx.epoch()) return;
     const entries = result.entries.filter(item => item.date === date && item.state === 'Offen');
-    const lines = entries.slice(0, 8).map(item => (item.time ? item.time + ' · ' : '') +
-      (item.external?.title ?? calendarRecordTitle(item.row)));
+    const lines = entries.slice(0, 8).map(item => {
+      const source = item.external ? providers[item.external.provider]?.calendar ?? 'Verbundener Kalender' :
+        item.kind === 'Schicht' ? 'Schicht in LifeCase' : item.kind;
+      return (item.time ? item.time + (item.endTime ? ' bis ' + item.endTime : '') + ' · ' : '') +
+        (item.external?.title ?? calendarRecordTitle(item.row)) + ' (' + source + ')' +
+        (item.spacing ? ' · ' + item.spacing : '');
+    });
     if (entries.length > lines.length) lines.push('Weitere Einträge findest du im Kalender.');
     if (result.incomplete) lines.push('Ein Teil der externen Kalender ist gerade nicht erreichbar.');
-    add('assistant', showDate(date) + (entries.length ? '\n' + lines.join('\n') :
-      ' · Keine Einträge gefunden.' + (lines.length ? '\n' + lines.join('\n') : '')));
+    if (!mailOk) lines.push('Offene Mailvorschläge konnten gerade nicht aktualisiert werden.');
+    agendaDay = date;
+    add('assistant', showDate(date) + '\n' +
+      (entries.length ? 'Im Kalender und Arbeitsplan:\n' : 'Keine Kalendereinträge gefunden.\n') + lines.join('\n'),
+      '', '', 'LifeCase hat den Tagesplan für ' + date + ' angezeigt.');
+    // Only the app displays personal proposal data. It is not added to the model transcript.
+    agendaEntries = entries;
+  }
+  function mailQuestion() {
+    if (busy || pendingCase || pendingAppointment || proposal || draft) return '';
+    const day = today();
+    const date = agendaDay || day;
+    const items = pendingAgenda(ctx.mailSuggestions(), date, agendaDay ? date : shiftDate(date, 7));
+    if (!items.length) return '';
+    const shown = items.slice(0, agendaDay ? 3 : 1);
+    return '<div class="assistant-bubble assistant"><p>' + (agendaDay ? 'Noch nicht im Kalender:' : 'Ein Mailtermin braucht deine Prüfung:') + '</p>' +
+      shown.map(item => '<p>' + esc(item.title + ' · ' + showDate(item.date) + ' · ' + item.source +
+        (agendaDay && agendaOverlap(item, agendaEntries) ? ' · Mögliche Überschneidung' : '') + '\n' + proposalQuestion(item)) +
+        '</p>' + button('Vorschlag und Quelle prüfen', 'assistant-mail-review', item.id, 'mail')).join('') +
+      (items.length > shown.length ? '<p>Weitere offene Vorschläge findest du unter «Terminprüfung».</p>' : '') + '</div>';
   }
   function content(sleep) {
     const messages = history.length ? history.map(row => '<div class="assistant-bubble ' + row.side + '"><p>' + esc(row.text) + '</p>' +
@@ -398,7 +424,7 @@ export function makeAssistant(ctx, currentAccounts) {
       button('Termin prüfen', 'care-review', '', 'calendar', 'primary') + button('Entwurf verwerfen', 'care-discard') +
       '</div></div>' : '';
     return '<p class="hint assistant-running">' + status + '</p>' + (history.length || !sleep ? messages : '') + caseControls + appointmentControls + (!busy ? workspace.buttons() : '') +
-      (!busy ? controls + sleepBubble(sleep) : '<p class="hint assistant-running" role="status">Einen Moment …</p>');
+      (!busy ? controls + sleepBubble(sleep) + mailQuestion() : '<p class="hint assistant-running" role="status">Einen Moment …</p>');
   }
   function open(autoLunch = false, sleepDay = '') {
     sleepEditingDay = sleepDay;
@@ -480,6 +506,7 @@ export function makeAssistant(ctx, currentAccounts) {
         else run(epoch => chooseDossier(id, epoch));
         return;
       }
+      if (control?.hasAttribute('data-assistant-mail-review')) { ctx.reviewMailSuggestion(control.dataset.assistantMailReview); return; }
       if (control?.hasAttribute('data-care-review')) { reviewAppointment(); return; }
       if (control?.hasAttribute('data-care-discard')) {
         pendingAppointment = null;
@@ -501,6 +528,7 @@ export function makeAssistant(ctx, currentAccounts) {
       const answer = readSleepReply(text, question?.plan.morning);
       if (!answer && aiAvailable === null) return;
       workspace.clear();
+      agendaDay = ''; agendaEntries = [];
       field.value = '';
       pendingMessage = '';
       add('user', text);
@@ -531,6 +559,8 @@ export function makeAssistant(ctx, currentAccounts) {
         .catch(() => { if (epoch === ctx.epoch()) aiAvailable = 'unreachable'; })
         .finally(() => { if (epoch === ctx.epoch() && form.isConnected) draw(); });
     }
+    const mailEpoch = ctx.epoch();
+    ctx.refreshMailSuggestions().finally(() => { if (mailEpoch === ctx.epoch() && form.isConnected) draw(); });
     if (autoLunch && !proposal) run(find);
   }
   return { open, reset };
