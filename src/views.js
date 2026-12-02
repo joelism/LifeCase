@@ -22,37 +22,47 @@ const kindStyle = {
 const statusColor = value => ({ Abgeschlossen: 'positive', Erledigt: 'positive', Wartet: 'amber', Abgesagt: 'rose', Archiviert: 'amber' })[value] || '';
 
 export const brand = '<span class="brand"><span class="brand-mark">' + icon('logo', 25) + '</span><span>LifeCase</span></span>';
-const navGroups = [['', 'Übersicht', 'Meine Woche', 'Kalender', 'Einkaufen', 'Scannen'], ['Postfach', 'Entscheidungen', 'Posteingang', 'Terminprüfung'], ['Dossiers', 'Fälle', 'Chronik', 'Gespräche', 'Beweismittel', 'Personen'], ['Gesundheit', 'Gesundheit', 'Arztzeugnisse', 'Rezepte', 'Gesundheitsdaten'], ['Werkzeuge', 'Erinnerungen', 'Google Drive', 'Suche', 'PDF-Export', 'Verbindungen']];
-const navButton = (label, view, compact = false) => '<button class="' + (compact ? '' : 'nav-item') + '" type="button" data-view="' + esc(label) + '"' +
-  (view === label ? ' aria-current="page"' : '') + '>' + icon(sections[label].icon, compact ? 21 : 18) +
-  esc(compact ? ({ Übersicht: 'Heute', 'Meine Woche': 'Woche' })[label] ?? label : label) + '</button>';
+const navGroups = [
+  ['Alltag', ['Übersicht', 'Meine Woche', 'Kalender', 'Entscheidungen', 'Posteingang', 'Erinnerungen']],
+  ['Unterlagen', ['Fälle', 'Beweismittel', 'Scannen', 'Google Drive', 'Chronik', 'Gespräche', 'Personen']],
+  ['Gesundheit', ['Gesundheit', 'Arztzeugnisse', 'Rezepte', 'Gesundheitsdaten']],
+  ['Weitere Werkzeuge', ['Einkaufen', 'Terminprüfung', 'PDF-Export', 'Verbindungen']],
+];
+const navLabels = { Übersicht: 'Heute', Fälle: 'Dossiers', Beweismittel: 'Dokumente' };
+const navButton = (label, view, compact = false) => '<button class="' + (compact ? 'tab-item' : 'nav-item') + '" type="button" data-view="' + esc(label) + '"' +
+  (view === label ? ' aria-current="page"' : '') + '>' + icon(sections[label].icon, compact ? 20 : 18) +
+  '<span>' + esc(compact && label === 'Meine Woche' ? 'Woche' : navLabels[label] ?? label) + '</span></button>';
 
 export function shell(view, inner, state, sleepQuestion = false) {
+  const drawer = state.menu ? ' inert' : '';
   const reminders = calendarEntries(state.rows).filter(item => reminderDue(item, today())).length +
     appointmentCheckIns(state.rows).length;
   const name = profileName(state.session?.user);
   const avatar = '<span class="profile-mark" aria-hidden="true">' + (name ? esc(profileInitials(name)) : icon('people', 17)) + '</span>';
-  return '<div class="layout' + (state.menu ? ' menu-open' : '') + '"><button type="button" class="scrim" data-menu="" aria-label="Menü schliessen"></button>' +
-    '<aside class="sidebar">' + brand + '<nav class="side-nav" aria-label="Hauptnavigation">' + navGroups.map(([label, ...group]) =>
-      (label ? '<h2>' + esc(label) + '</h2>' : '') + group.map(item => navButton(item, view)).join('')).join('') +
+  const label = navLabels[view] ?? view;
+  return '<div class="layout' + (state.menu ? ' menu-open' : '') + '"><button type="button" class="scrim" data-menu="" aria-label="Menü schliessen" tabindex="-1"></button>' +
+    '<aside class="sidebar" id="workspace-menu"><div class="sidebar-header">' + brand +
+    '<button class="icon-btn mobile menu-close" type="button" data-menu aria-label="Navigation schliessen">' + icon('close') + '</button></div>' +
+    '<nav class="side-nav" aria-label="Hauptnavigation">' + navGroups.map(([title, group]) =>
+      '<div class="nav-group"><h2>' + esc(title) + '</h2>' + group.map(item => navButton(item, view)).join('') + '</div>').join('') +
     '</nav><div class="sidebar-foot"><button type="button" class="side-profile" data-view="Einstellungen"' +
     (view === 'Einstellungen' ? ' aria-current="page"' : '') + '>' + avatar + '<span class="profile-label"><strong>' + esc(name || 'Mein Profil') +
     '</strong><small>Einstellungen</small></span>' + icon('settings', 16) + '</button></div></aside>' +
-    '<div class="workspace"><header class="top"><div class="top-location">' + icon(sections[view].icon, 16) + esc(view) +
-    '</div><div class="mobile-brand">' + brand + '</div><div class="top-actions"><button class="find" type="button" data-view="Suche" aria-label="Global suchen">' +
-    icon('search', 17) + '<span>Suchen</span><kbd>⌘ K</kbd></button><button type="button" class="icon-btn assistant-trigger notification-button" data-assistant aria-label="LifeCase-Assistent' +
-    (sleepQuestion ? ', eine offene Rückfrage' : '') + '">' + icon('chat', 21) +
-    (sleepQuestion ? '<span class="notice-count" aria-hidden="true">1</span>' : '') +
-    '</button><button type="button" class="icon-btn notification-button" data-view="Erinnerungen" aria-label="Erinnerungen' +
+    '<div class="workspace"' + drawer + '><header class="top"><div class="top-location"><span>Arbeitsbereich</span>' + icon('right', 13) + '<strong>' + esc(label) +
+    '</strong></div><div class="mobile-brand">' + (view === 'Übersicht' ? brand : '<span class="mobile-location">' + icon(sections[view].icon, 18) + '<strong>' + esc(label) + '</strong></span>') +
+    '</div><div class="top-actions"><button class="find" type="button" data-view="Suche" aria-label="Global suchen">' +
+    icon('search', 18) + '<span>Suchen</span><kbd>⌘ K</kbd></button><button type="button" class="icon-btn notification-button top-reminders" data-view="Erinnerungen" aria-label="Erinnerungen' +
     (reminders ? ', ' + reminders + ' fällig' : '') + '">' + icon('bell', 19) +
     (reminders ? '<span class="notice-count" aria-hidden="true">' + (reminders > 9 ? '9+' : reminders) + '</span>' : '') +
-    '</button><button type="button" class="icon-btn top-sync" data-reload aria-label="Synchronisieren">' + icon('refresh', 19) +
+    '</button><button type="button" class="button assistant-trigger notification-button" data-assistant aria-label="LifeCase-Assistent' +
+    (sleepQuestion ? ', eine offene Rückfrage' : '') + '">' + icon('spark', 19) + '<span class="assistant-label">Assistent</span>' +
+    (sleepQuestion ? '<span class="notice-count" aria-hidden="true">1</span>' : '') +
     '</button></div></header><main id="main" class="main' + (view === 'Übersicht' ? ' dashboard-main' : '') + '" tabindex="-1">' +
     (state.error ? '<div class="banner" role="alert">' + icon('info', 18) + esc(state.error) + '</div>' : '') + inner +
-    '</main></div><nav class="bottom-nav mobile" aria-label="Mobile Navigation">' + ['Übersicht', 'Meine Woche', 'Kalender', 'Einkaufen'].map(label => navButton(label, view, true)).join('') +
-    '<button type="button" data-menu="" aria-expanded="' + state.menu + '">' + icon('menu', 21) + 'Mehr</button></nav></div>';
+    '</main></div><nav class="bottom-nav mobile" aria-label="Mobile Navigation"' + drawer + '>' + ['Übersicht', 'Meine Woche', 'Kalender', 'Fälle'].map(item => navButton(item, view, true)).join('') +
+    '<button type="button" class="tab-item" data-menu="" aria-controls="workspace-menu" aria-expanded="' + state.menu + '">' + icon('menu', 20) + '<span>Mehr</span></button></nav></div>';
 }
-export const heading = (section, actions = '') => '<div class="heading"><div><h1>' + esc(section) + '</h1><p>' + esc(sections[section].description) + '</p></div>' +
+export const heading = (section, actions = '') => '<div class="heading"><div><h1>' + esc(navLabels[section] ?? section) + '</h1><p>' + esc(sections[section].description) + '</p></div>' +
   (actions ? '<div class="actions">' + actions + '</div>' : '') + '</div>';
 export const panel = (title, body, action = '') => '<section class="panel"><div class="panel-head"><h2>' + esc(title) + '</h2>' + action + '</div>' + body + '</section>';
 
@@ -73,7 +83,7 @@ function externalRow(item, compact = false) {
   const event = item.external;
   return '<button type="button" class="row external-row" data-external-open="' + esc(event.provider + '|' + event.id + '|' + event.date) + '">' +
     '<span class="provider-mark ' + event.provider + '">' + providers[event.provider].mark + '</span>' + '<span class="row-info"><span class="row-title">' + esc(event.title) +
-    '</span><span class="row-sub">' + esc([compact ? '' : showDate(event.date), event.time || (event.allDay ? 'Ganztägig' : ''), event.location].filter(Boolean).join(' · ')) +
+    '</span><span class="row-sub">' + esc([compact ? '' : showDate(event.date), [event.time, event.endTime].filter(Boolean).join('–') || (event.allDay ? 'Ganztägig' : ''), event.location].filter(Boolean).join(' · ')) +
     '</span></span><span class="row-tail">' + spacingTag(item) + tag(providers[event.provider].calendar) + icon('right', 15) + '</span></button>';
 }
 
@@ -139,7 +149,7 @@ export function dashboard(rows, loading, connected, { name = '', suggestions = 0
   const lunchNudge = slot ? '<section class="lunch-nudge panel"><span class="tile-icon positive">' + icon('sun', 20) +
     '</span><div><strong>Platz für deine Mittagspause</strong><p>' + esc(slot.time + '–' + slot.endTime) +
     '</p></div>' + button('Vorschlag prüfen', 'assistant-lunch', '', 'arrow') + '</section>' : '';
-  const greeting = name ? 'Hey, ' + name : 'Schön, dass du da bist';
+  const greeting = name ? 'Hey, ' + name : 'Willkommen zurück';
   const todayPanel = panel('Heute', todaysItems.length ? todaysItems.slice(0, 4).map(item => agendaRow(item, true)).join('') :
     empty('calendar', loading ? 'Wird synchronisiert …' : 'Heute steht nichts an'), jump('Tagesansicht', 'calendar-today'));
   const upcomingPanel = panel('Demnächst', upcoming.length ? upcomingRows(upcoming.slice(0, 3)) :
@@ -151,19 +161,38 @@ export function dashboard(rows, loading, connected, { name = '', suggestions = 0
     [commitments.partial ? 'Fällige Zusagen (mindestens)' : 'Fällige Zusagen', (commitments.due || 0) + (commitments.overdue || 0), 'tasks', 'amber', 'Entscheidungen|'],
     ['Offene Fälle', openCases, 'folder', '', 'Fälle|offen'],
   ].filter(([, count]) => count > 0);
-  const glance = priorities.length ? '<section class="dash-glance panel"><h2>Im Blick</h2><div class="dash-glance-list">' +
-    priorities.map(([label, count, symbol, color, target]) => '<button type="button" class="glance-row" data-metric="' + esc(target) +
+  const glance = '<section class="dash-glance panel"><div class="panel-head"><h2>Im Blick</h2></div><div class="dash-glance-list">' +
+    (priorities.length ? priorities.map(([label, count, symbol, color, target]) => '<button type="button" class="glance-row" data-metric="' + esc(target) +
       '"><span class="tile-icon ' + color + '">' + icon(symbol, 16) + '</span><span>' + esc(label) + '</span><strong>' + count +
-      '</strong>' + icon('right', 14) + '</button>').join('') + '</div></section>' : '';
-  const urgent = reminders || overdue || commitments.due || commitments.overdue;
-  return '<header class="day-welcome"><div><span class="day-date">' + esc(labels.format(new Date())) +
-    '</span><h1>' + esc(greeting) + '</h1></div>' +
-    button('Meine Woche', 'view', 'Meine Woche', 'week', 'day-week') + '</header>' + externalStatus(connected) +
-    '<div class="dashboard-flow">' + checkInPanel(appointmentCheckIns(active), 2) + briefing + sleep + todayPanel + lunchNudge + '<nav class="dash-shortcuts" aria-label="Schnellzugriff">' +
-    shortcut('plus', 'Eintrag erfassen', 'quick', '') + shortcut('chat', 'Assistent', 'assistant', '') +
-    shortcut('camera', 'Dokument scannen', 'scan-start', 'document') + shortcut('mail', 'Posteingang', 'view', 'Posteingang') +
-    shortcut('tasks', 'Entscheidungen', 'view', 'Entscheidungen') +
-    '</nav>' + (urgent ? glance : '') + upcomingPanel + (urgent ? '' : glance) + '</div>';
+      '</strong>' + icon('right', 14) + '</button>').join('') :
+      '<div class="glance-clear">' + icon('check', 17) + '<p>' + (loading ? 'Wird synchronisiert …' : 'Gerade nichts offen.') + '</p></div>') +
+    '</div></section>';
+  const summary = loading ? 'Dein Tagesplan wird geladen.' : todaysItems.length === 0 ? 'Heute steht nichts im Tagesplan.' :
+    todaysItems.length === 1 ? 'Ein Eintrag in deinem Tagesplan.' : todaysItems.length + ' Einträge in deinem Tagesplan.';
+  const checkIns = checkInPanel(appointmentCheckIns(active), 2);
+  const assistantCard = '<section class="assistant-card panel"><span class="tile-icon">' + icon('spark', 20) +
+    '</span><div><h2>LifeCase-Assistent</h2><p>Frag nach deinem Tag oder erfasse einen Eintrag in deinen eigenen Worten.</p>' +
+    jump('Assistent öffnen', 'assistant') + '</div></section>';
+  return '<header class="day-welcome"><div class="welcome-copy"><time class="day-date" datetime="' + esc(day) + '">' + esc(labels.format(new Date())) +
+    '</time><h1>' + esc(greeting) + '</h1><p>' + esc(summary) + '</p><div class="actions">' +
+    button('Eintrag erfassen', 'quick', '', 'plus', 'primary') + button('Meine Woche', 'view', 'Meine Woche', 'week', 'day-week') +
+    '</div></div><span class="welcome-art" aria-hidden="true"><i></i><i></i><i></i></span></header>' + externalStatus(connected) +
+    '<nav class="dash-shortcuts" aria-label="Schnellzugriff">' +
+    shortcut('camera', 'Scannen', 'scan-start', 'document') + shortcut('mail', 'Posteingang', 'view', 'Posteingang') +
+    shortcut('tasks', 'Entscheidungen', 'view', 'Entscheidungen') + shortcut('file', 'Dokumente', 'view', 'Beweismittel') +
+    '</nav><div class="dashboard-flow"><div class="dashboard-agenda">' + todayPanel + lunchNudge + upcomingPanel +
+    '</div><div class="dashboard-focus">' + glance + checkIns + briefing + sleep + assistantCard + '</div></div>';
+
+}
+
+function dossierCard(row) {
+  const status = row.archived_at ? 'Archiviert' : value(row, 'status');
+  const details = [value(row, 'category'), value(row, 'organisation')].filter(Boolean).join(' · ');
+  return '<button class="dossier-card panel" type="button" data-open="' + esc(row.id) + '">' +
+    '<span class="dossier-card-top"><span class="tile-icon">' + icon('folder', 21) + '</span>' +
+    tag(status, statusColor(status)) + '</span><span class="dossier-card-label"><strong>' + esc(nameOf(row)) + '</strong>' +
+    (details ? '<small>' + esc(details) + '</small>' : '') + '</span><span class="dossier-card-link">Dossier öffnen' +
+    icon('arrow', 16) + '</span></button>';
 }
 
 export function sectionPage(section, rows, filter, loading) {
@@ -179,13 +208,16 @@ export function sectionPage(section, rows, filter, loading) {
   const choices = [['', 'Aktive Einträge'], ['archiv', 'Archiv']];
   if (section === 'Fälle') choices.splice(1, 0, ['offen', 'Offene Fälle']);
   if (['Arztzeugnisse','Rezepte'].includes(section)) choices.splice(1, 0, ['bald', 'Ablauf in einem Monat']);
-  return heading(section, button(info.create, 'create', section, 'plus', 'primary')) +
-    '<div class="filters"><label class="input-wrap">Ansicht<select data-section-filter>' + options(choices, filter) + '</select></label></div>' +
+  const sources = section === 'Beweismittel' ? button('Scannen', 'view', 'Scannen', 'camera') + button('Google Drive', 'view', 'Google Drive', 'link') : '';
+  return heading(section, button(info.create, 'create', section, 'plus', 'primary') + sources) +
+    '<div class="section-tools"><label class="input-wrap">Ansicht<select data-section-filter>' + options(choices, filter) +
+    '</select></label><span class="view-count">' + (loading ? '' : local.length + (local.length === 1 ? ' Eintrag' : ' Einträge')) + '</span></div>' +
+    (section === 'Fälle' && local.length ? '<section class="dossier-grid" aria-label="Dossiers">' + local.map(dossierCard).join('') + '</section>' :
     '<section class="panel" aria-label="' + esc(section) + '">' + (local.length ? local.map(row => recordRow(row,
       ['Arztzeugnisse','Rezepte'].includes(section) && value(row, 'validUntil') ?
         (value(row, 'validUntil') < day ? 'Abgelaufen am ' : 'Gültig bis ') + showDate(value(row, 'validUntil')) +
         (section === 'Arztzeugnisse' ? ' · ' + value(row, 'incapacity') + ' % AU' : '') : '')).join('') :
-      empty(info.icon, loading ? 'Wird synchronisiert …' : filter ? 'Keine passenden Einträge' : info.empty, '', filter ? '' : button(info.create, 'create', section, 'plus'))) + '</section>';
+      empty(info.icon, loading ? 'Wird synchronisiert …' : filter ? 'Keine passenden Einträge' : info.empty, '', filter ? '' : button(info.create, 'create', section, 'plus'))) + '</section>');
 }
 
 const calendarKinds = [['', 'Alle Arten'], ['termine', 'Termine und Besuche'], ['Schicht', 'Schichten'], ['Pause', 'Pausen'], ['aufgaben', 'Aufgaben und Fristen'], ['Arztzeugnis', 'Arztzeugnisse'], ['Rezept', 'Rezepte'], ['Erinnerung', 'Erinnerungen'], ['Wiedervorlage', 'Wiedervorlagen']];

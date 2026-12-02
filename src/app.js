@@ -30,6 +30,7 @@ const app = document.querySelector('#app');
 const notice = document.querySelector('#notice');
 const dialog = document.querySelector('#dialog');
 const themeMedia = matchMedia('(prefers-color-scheme: dark)');
+const mobileMedia = matchMedia('(max-width:790px)');
 const readTheme = () => { try { return localStorage.getItem('lifecase-theme') || 'system'; } catch { return 'system'; } };
 const defaults = () => ({ query: '', section: '', caseId: '', personId: '', from: '', to: '', archived: false });
 const calendarDefaults = () => ({ month: today().slice(0, 7), selected: '', kind: '', source: '' });
@@ -168,7 +169,7 @@ function authPage() {
         '<form id="verify-form">' + secret + factors + codeInput + formError + '<button type="submit" class="button primary">Bestätigen</button></form>') +
       button('Abmelden', 'signout', '', 'logout');
   }
-  return '<div class="auth"><aside class="auth-visual">' + brand + '<div><h2>Willkommen bei LifeCase</h2><p>Deine Termine, Dossiers und Erinnerungen.</p></div>' +
+  return '<div class="auth"><aside class="auth-visual">' + brand + '<div><span class="auth-eyebrow">DEIN PERSÖNLICHER ARBEITSBEREICH</span><h2>Alles Wichtige an einem Ort.</h2><p>Plane deine Woche, finde deine Unterlagen und behalte offene Aufgaben im Blick.</p></div>' +
     '<div class="privacy">' + icon('lock', 16) + 'Geschützter Zugang</div></aside><main class="auth-main"><div class="auth-card">' + content + '</div></main></div>';
 }
 function settings() {
@@ -243,8 +244,13 @@ function mainView(sleep) {
 }
 function render() {
   const sleep = sleepCheckIn();
+  const focusedView = state.menu && app.querySelector('.sidebar')?.contains(document.activeElement) ? document.activeElement.dataset.view : null;
   app.innerHTML = state.verified ? shell(state.view, mainView(sleep), state, sleep?.plan.status === 'question') : authPage();
   if (!state.verified) bindAuth();
+  if (state.menu) {
+    const target = focusedView && [...app.querySelectorAll('.sidebar [data-view]')].find(item => item.dataset.view === focusedView);
+    (target || app.querySelector('.menu-close'))?.focus({ preventScroll: true });
+  }
 }
 function go(view, filter = '', focus = true) {
   if (!sections[view] || !state.verified) return;
@@ -556,7 +562,7 @@ document.addEventListener('click', async event => {
   else if ('menu' in action) {
     state.menu = !state.menu;
     render();
-    (state.menu ? app.querySelector('.sidebar button') : app.querySelector('.bottom-nav [data-menu]'))?.focus();
+    if (!state.menu) app.querySelector('.bottom-nav [data-menu]')?.focus();
   } else if ('quick' in action) quick();
   else if ('sleepSettings' in action) openSleepSettings();
   else if ('assistantSleep' in action) assistant.open(false, action.assistantSleep);
@@ -686,6 +692,13 @@ document.addEventListener('keydown', event => {
   if (state.verified && !dialog.open && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
     event.preventDefault();
     go('Suche');
+  }
+});
+mobileMedia.addEventListener('change', () => {
+  if (state.menu && !mobileMedia.matches) {
+    state.menu = false;
+    render();
+    app.querySelector('.side-nav [aria-current="page"]')?.focus();
   }
 });
 window.addEventListener('beforeinstallprompt', event => { event.preventDefault(); installPrompt = event; });

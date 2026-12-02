@@ -1,4 +1,5 @@
 const icons = {
+  spark: '<path d="M11 2.5 13.2 9l6.3 2-6.3 2.2-2.2 6.3-2.1-6.3L2.5 11l6.4-2L11 2.5Zm8 13.5v5m-2.5-2.5h5"/>',
   week: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18M7 15h3m4 0h3M7 18h3m4 0h3"/>',
   chat: '<path d="M21 11.5s0 6.5-8.8 6.5H8l-4 3v-4.7C2.7 15.1 2 13.5 2 11.5 2 7.4 6.2 4 11.5 4S21 7.4 21 11.5Z"/><path d="M7.5 11.5h.1m3.9 0h.1m3.9 0h.1" stroke-width="2.2"/>',
   camera: '<path d="M4 7h4l2-3h4l2 3h4a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/><circle cx="12" cy="14" r="3.2"/>',
@@ -7,7 +8,7 @@ const icons = {
   link: '<path d="M10 13.5a3.5 3.5 0 0 0 5 .2l4-4a3.5 3.5 0 0 0-5-5l-2 2m2 3.8a3.5 3.5 0 0 0-5-.2l-4 4a3.5 3.5 0 0 0 5 5l2-2"/>',
   activity: '<path d="M2 12h5l3-7 4 14 3-7h5"/>',
   paperclip: '<path d="m8 14 7-7a2.3 2.3 0 0 1 3.3 3.3l-8 8a4 4 0 0 1-5.7-5.7l8.7-8.7"/>',
-  logo: '<path d="M6 5h4l2 3h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a3 3 0 0 1 3-3Z"/><path d="M7 14h2l1.5-2.5 2 4L14 14h3"/>',
+  logo: '<path d="M5 7h4l2 2h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/><path d="m10 14 1.6 1.6 3.4-3.4"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1.4"/><rect x="14" y="3" width="7" height="7" rx="1.4"/><rect x="3" y="14" width="7" height="7" rx="1.4"/><rect x="14" y="14" width="7" height="7" rx="1.4"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',

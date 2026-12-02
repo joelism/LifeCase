@@ -107,7 +107,7 @@ async function fixture(t,installed=false,agendaFixture=false) {
     }
     return route.abort();
   });
-  const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
+  const page=await context.newPage();page.setDefaultTimeout(8000);page.on('pageerror',e=>errors.push(e.message));
   await page.goto(app);await page.locator('#login-form [name=email]').fill(account);
   await page.locator('#login-form [name=password]').fill('fixture-only-password');
   await page.locator('#login-form [type=submit]').click();
@@ -153,7 +153,8 @@ test('installed-mode reload renews an expired session and simultaneous shopping 
   await f.page.getByText('auf der Liste.',{exact:false}).waitFor();
   assert.equal(f.patches,2);assert.deepEqual(f.row.fields.items.map(i=>i.name),['Eier','Milch','Brot']);
   await f.page.locator('dialog [data-close]').first().click();
-  await f.page.locator('[data-view="Einkaufen"]').last().click();
+  await f.page.getByRole('button',{name:'Mehr',exact:true}).click();
+  await f.page.getByRole('navigation',{name:'Hauptnavigation'}).getByRole('button',{name:'Einkaufen',exact:true}).click();
   await f.page.getByText('2 Liter',{exact:true}).waitFor();
   assert.deepEqual(f.errors,[]);
 });
@@ -269,4 +270,53 @@ test('the exact natural correction from an iPhone chat opens the right mail draf
   assert.equal(await f.page.locator('input[name=time]').inputValue(),'15:00');
   assert.deepEqual(f.AI,[]);
   assert.deepEqual(f.calendarWrites,[]);
+});
+
+test('new layout gives iPhone-sized screens direct everyday actions and a keyboard-safe More menu', async t => {
+  const f = await fixture(t, false, true);
+  const {page} = f;
+  const mobile = page.getByRole('navigation', {name:'Mobile Navigation'});
+  await page.getByText('Schicht Testfiliale', {exact:true}).waitFor();
+  await page.getByRole('heading', {name:'Im Blick', exact:true}).waitFor();
+  assert.equal(await mobile.locator('[aria-current=page]').innerText(), 'Heute');
+  const actions = page.getByRole('navigation', {name:'Schnellzugriff'});
+  await actions.getByRole('button', {name:'Dokumente',exact:true}).click();
+  await page.getByRole('heading', {name:'Dokumente',exact:true}).waitFor();
+  await page.getByRole('button', {name:'Google Drive',exact:true}).click();
+  await page.getByRole('heading', {name:'Google Drive',exact:true,level:1}).waitFor();
+  await mobile.getByRole('button', {name:'Dossiers',exact:true}).click();
+  await page.getByRole('heading', {name:'Dossiers',exact:true,level:1}).waitFor();
+  const more = mobile.getByRole('button',{name:'Mehr'});
+  await more.click();
+  const nav = page.getByRole('navigation', {name:'Hauptnavigation'});
+  await nav.waitFor();
+  assert.equal(await page.locator('.workspace').evaluate(el=>el.inert),true);
+  assert.equal(await page.evaluate(()=>document.activeElement.getAttribute('aria-label')),'Navigation schliessen');
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(()=>document.activeElement.closest('#workspace-menu') !== null),true);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('.workspace').evaluate(el=>el.inert),false);
+  assert.equal(await more.evaluate(el=>el===document.activeElement),true);
+  for (const width of [320,390,768,1024,1440]) {
+    await page.setViewportSize({width,height:844});
+    await page.locator('[data-view="Übersicht"]:visible').first().click();
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true, 'horizontal overflow at '+width+'px');
+  }
+  assert.equal(await page.locator('.menu-close').isVisible(),false);
+  await page.getByRole('button',{name:/^LifeCase-Assistent/}).click();
+  await page.getByRole('textbox',{name:'Deine Nachricht'}).waitFor();
+  assert.deepEqual(f.errors,[]);
+});
+
+test('captures the finished light and dark interface with synthetic records', {skip:!process.env.LIFECASE_QA_DIR}, async t => {
+  const {page} = await fixture(t, false, true);
+  await page.getByText('Schicht Testfiliale', {exact:true}).waitFor();
+  await page.screenshot({path:process.env.LIFECASE_QA_DIR+'/lifecase-iphone.png'});
+  await page.setViewportSize({width:1440,height:950});
+  await page.screenshot({path:process.env.LIFECASE_QA_DIR+'/lifecase-desktop.png'});
+  await page.emulateMedia({colorScheme:'dark',reducedMotion:'reduce'});
+  await page.locator('html[data-theme=dark]').waitFor();
+  await page.screenshot({path:process.env.LIFECASE_QA_DIR+'/lifecase-desktop-dark.png',animations:'disabled'});
+  const action = page.locator('.dash-shortcut').first();
+  assert.equal(await action.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(18, 29, 49)');
 });
