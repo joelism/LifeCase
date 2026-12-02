@@ -65,6 +65,8 @@ export function inspectFollowup(mail) {
   const subject = shorten(mail.subject,220);
   const subjectKey = keyForSubject(subject);
   if (!subjectKey || /^(?:\(?ohne betreff\)?|no subject)$/iu.test(subjectKey)) return null;
+  const conversation = typeof mail.conversationKey === 'string' &&
+    /^[A-Za-z0-9+_\/=-]{1,500}$/.test(mail.conversationKey) ? mail.conversationKey : '';
   const clauses = sentences(mail.text);
   const promises = [];
   const delivered = [];
@@ -75,21 +77,22 @@ export function inspectFollowup(mail) {
     const due = firstPerson.test(clause) ? dueFor(clause,when) : '';
     if (due) promises.push({ docKey,document,due,evidence:clause });
     // Never suggest closure from a generic message, inline signature attachment or quoted original.
-    if (!due && mail.hasAttachments === true && replyPrefix.test(subject) && delivery.test(clause)) {
+    if (!due && conversation && mail.hasAttachments === true && replyPrefix.test(subject) && delivery.test(clause)) {
       delivered.push({ docKey,evidence:clause });
     }
   }
   if (!promises.length && !delivered.length) return null;
   const onlyUnique = (items) => items.filter((item,index)=>items.findIndex(other=>item.docKey===other.docKey)===index &&
     !items.some(other=>other.docKey===item.docKey && other.due!==item.due)).slice(0,4);
-  return { matchInput:addresses[0]+'\u0000'+subjectKey, sender, subject, receivedAt:when.toISOString(),
+  return { matchInput:conversation ? 'thread\u0000'+conversation+'\u0000'+addresses[0] : '', sender, subject, receivedAt:when.toISOString(),
     promises:onlyUnique(promises), delivered:onlyUnique(delivered) };
 }
 
 export async function recordFollowupSignals(service,{owner,provider,account,fingerprint,mail}) {
   const details = inspectFollowup(mail);
   if (!details || (!details.promises.length && !details.delivered.length)) return;
-  const matchKey = await digest(provider+'\u0000'+account+'\u0000'+details.matchInput);
+  // Unthreaded promises stay visible but cannot match any later message. Never key by subject alone.
+  const matchKey = await digest(provider+'\u0000'+account+'\u0000'+(details.matchInput || 'message\u0000'+fingerprint));
   const result = await service.rpc('lifecase_store_followup_signal',{p_owner:owner,p_provider:provider,p_fingerprint:fingerprint,
     p_match_key:matchKey,p_received_at:details.receivedAt,p_sender:details.sender,p_subject:details.subject,
     p_promises:details.promises,p_delivered:details.delivered});

@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { inspectFollowup, recordFollowupSignals } from '../supabase/functions/lifecase-connect/followup-intake.js';
+import { messageDetail } from '../supabase/functions/lifecase-connect/providers.js';
 import { followupDraft, followupTiming } from '../src/followup-model.js';
 
 const mail = (text, more = {}) => ({ date:'2026-12-02T22:05:00.000Z', sender:'Testperson · kontakt@example.invalid',
-  subject:'Besprechung 123', text, hasAttachments:false, ...more });
+  subject:'Besprechung 123', text, hasAttachments:false, conversationKey:'thread-A', ...more });
 
 test('explicit promise takes only one due date and exact source sentence', () => {
   const p=inspectFollowup(mail('Hallo zusammen. Ich schicke dir das Dokument bis Freitag.'));
@@ -60,4 +61,50 @@ test('automatic calendar import yields to a possible same appointment or schedul
   assert.match(appointmentReviewReason(proposal,[{day:'2026-12-04',start:'13:00',end:'17:00',title:'Spätschicht',kind:'Schicht',state:'Offen'}]),/Überschneidung/);
   assert.equal(appointmentReviewReason(proposal,[{day:'2026-12-04',start:'13:00',end:'17:00',title:'Spätschicht',kind:'Schicht',state:'Abgesagt'}]),'');
   assert.match(appointmentReviewReason({...proposal,time:'01:30'},[{day:'2026-12-03',start:'22:00',end:'02:00',endDay:'2026-12-04',kind:'Schicht',state:'Offen'}]),/Überschneidung/);
+});
+
+test('same sender and subject in different provider threads never yield the same match key', async () => {
+  const requests=[];
+  const service={rpc:async (_,row)=>{ requests.push(row);return {}; }};
+  const send=async (fingerprint,m)=>recordFollowupSignals(service,{owner:'fixture',provider:'microsoft',account:'fixture-acct',fingerprint:fingerprint.repeat(64),mail:m});
+  await send('a',mail('Ich sende dir den Bericht bis Freitag.'));
+  await send('b',mail('Im Anhang findest du den Bericht.',{subject:'AW: Besprechung 123',hasAttachments:true,conversationKey:'thread-B'}));
+  await send('c',mail('Im Anhang findest du den Bericht.',{subject:'AW: Unterlagen',hasAttachments:true}));
+  await send('d',mail('Im Anhang findest du den Bericht.',{subject:'AW: Besprechung 123',hasAttachments:true,conversationKey:''}));
+  await send('e',mail('Ich sende dir den Bericht bis Freitag.',{conversationKey:''}));
+  await send('f',mail('Ich sende dir den Bericht bis Freitag.',{conversationKey:''}));
+  assert.equal(requests.length,5);
+  assert.notEqual(requests[0].p_match_key,requests[1].p_match_key);
+  assert.equal(requests[0].p_match_key,requests[2].p_match_key);
+  assert.notEqual(requests[3].p_match_key,requests[4].p_match_key);
+  assert.notEqual(requests[3].p_match_key,requests[0].p_match_key);
+});
+test('Gmail sees a nested non-inline file, ignores a named inline signature and exposes only the internal thread key', async t => {
+  const signature={filename:'logo.png',mimeType:'image/png',body:{attachmentId:'signature'},headers:[{name:'Content-ID',value:'<logo>'},{name:'Content-Disposition',value:'inline; filename=logo.png'}]};
+  const pdf={filename:'Bericht.pdf',mimeType:'application/pdf',body:{attachmentId:'report'},headers:[{name:'Content-Disposition',value:'attachment; filename=Bericht.pdf'}]};
+  const calls=t.mock.method(global,'fetch',async input=>{
+    const u=new URL(input);
+    const real=u.pathname.endsWith('/with-report');
+    const onlyInline=u.pathname.endsWith('/inline-only');
+    assert.ok(real||onlyInline,'provider only reads message metadata/body, not attachment bytes');
+    return Response.json({id:'fixture',threadId:'gmail-thread-A',internalDate:'1796220300000',payload:{mimeType:'multipart/related',parts:[{parts:real?[signature,pdf]:[signature]}]}});
+  });
+  const real=await messageDetail('google','fixture','with-report',false);
+  const inline=await messageDetail('google','fixture','inline-only',false);
+  const ui=await messageDetail('google','fixture','with-report');
+  assert.deepEqual([real.hasAttachments,real.conversationKey,inline.hasAttachments,ui.conversationKey],[true,'gmail-thread-A',false,undefined]);
+  assert.equal(calls.mock.callCount(),3);
+});
+test('Outlook follow-up metadata uses Graph conversationId and excludes the key from the UI response', async t => {
+  const calls=t.mock.method(global,'fetch',async input=>{
+    const u=new URL(input);
+    assert.ok(!u.pathname.endsWith('/attachments'),'Outlook hasAttachments already excludes inline-only MIME parts');
+    const fields=u.searchParams.get('$select');
+    return Response.json({id:'fixture',receivedDateTime:'2026-12-02T22:05:00Z',hasAttachments:false,...(fields.includes('conversationId')?{conversationId:'AAQkA/1+='}:{})});
+  });
+  const detail=await messageDetail('microsoft','fixture','example',false);
+  const ui=await messageDetail('microsoft','fixture','example');
+  assert.equal(detail.conversationKey,'AAQkA/1+=');
+  assert.equal(ui.conversationKey,undefined);
+  assert.equal(calls.mock.callCount(),2);
 });
