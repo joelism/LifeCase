@@ -161,10 +161,26 @@ export function interpretWorkShift(input, reference = new Date()) {
   const statement = /\b(?:ich\s+arbeite|arbeite\s+ich|habe\s+(?:ich\s+)?(?:eine\s+)?(?:(?:heute|morgen|übermorgen)\s+)?schicht)\b|^(?:meine\s+)?(?:arbeits)?schicht\s*:/iu;
   if (!statement.test(text) || /\b(?:ich\s+)?arbeite\s+(?:ich\s+)?(?:heute\s+|morgen\s+)?an\s/iu.test(text)) return null;
   const parsed = interpretAppointment('Arbeitsschicht ' + text.replace(/[.!]+$/, ''), null, reference);
-  if (parsed.status !== 'ready' || !parsed.draft.endTime) return { status: 'clarify' };
+  if (parsed.status !== 'ready') return { status: 'clarify' };
   const { date, time, endTime, endDate, location } = parsed.draft;
-  return { status: 'ready', fields: { title: 'Arbeitsschicht', kind: 'Schicht', date, time, endTime,
+  return { status: endTime ? 'ready' : 'missing_end', fields: { title: 'Arbeitsschicht', kind: 'Schicht', date, time, endTime,
     ...(endDate ? { endDate } : {}), ...(location ? { location } : {}) } };
+}
+
+export function readWorkShiftEnd(input, pending, reference = new Date()) {
+  if (!pending) return null;
+  const text = String(input ?? '').trim();
+  const read = part => part.match(/^(?:(bis(?:\s+um)?|um)\s+)?([01]?\d|2[0-3])(?:[:.h]([0-5]\d))?(\s+Uhr)?[.!]?$/iu);
+  const match = read(text);
+  const options = text.split(/\s+oder\s+/iu);
+  if (!match || !(match[1] || match[3] || match[4])) {
+    return options.length === 2 && options.every(part => read(part)) ? { status: 'ambiguous' } : null;
+  }
+  const endTime = pad(match[2]) + ':' + (match[3] || '00');
+  const day = today(reference);
+  if (pending.date < day || (pending.date === day && pending.time < localMinute(reference))) return { status: 'expired' };
+  if (endTime <= pending.time) return { status: 'too_early' };
+  return { status: 'ready', fields: { ...pending, endTime } };
 }
 
 export function legacyChatAppointment(row) {

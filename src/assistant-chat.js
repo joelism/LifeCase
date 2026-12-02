@@ -5,7 +5,7 @@ import { openAppointmentDraft, readAppointmentDraft } from './appointment-dialog
 import { assistantChronicleFields, dossierEntries, findAssistantDossier, reviewChronicleDossier } from './assistant-dossiers.js';
 import { archive, records, saveIntakeRecord, saveRecord, message, userError } from './backend.js';
 import { connection } from './connections-api.js';
-import { appointmentDayQuestion, calendarRecordTitle, duplicateAppointment, interpretAppointment, interpretTask, interpretWorkShift } from './calendar-assistant.js';
+import { appointmentDayQuestion, calendarRecordTitle, duplicateAppointment, interpretAppointment, interpretTask, interpretWorkShift, readWorkShiftEnd } from './calendar-assistant.js';
 import { displayedAgenda, expandEvents, providers } from './connected-model.js';
 import { editRecord, errorAt, openDialog } from './editor.js';
 import { icon } from './icons.js';
@@ -42,19 +42,20 @@ export function makeAssistant(ctx, currentAccounts) {
   let pendingCase = null;
   let lastChronicleId = '';
   let pendingAppointment = null;
+  let pendingShift = null;
   let sleepEditingDay = '';
   let agendaDay = '';
   let agendaEntries = [];
   let showOtherMailQuestions = false;
   const add = (side, text, record = '', label = 'Eintrag ansehen', modelText = '') => { history = [...history.slice(-11), { side, text, record, label, modelText }]; };
   const workspace = makeWorkspace(ctx,add);
-  function reset() { workspace.reset(); history = []; draft = null; proposal = null; target = ''; busy = false; lastDate = ''; pendingMessage = ''; aiAvailable = null; pendingCase = null; pendingAppointment = null; lastChronicleId = ''; sleepEditingDay = ''; agendaDay = ''; agendaEntries = []; showOtherMailQuestions = false; }
+  function reset() { workspace.reset(); history = []; draft = null; proposal = null; target = ''; busy = false; lastDate = ''; pendingMessage = ''; aiAvailable = null; pendingCase = null; pendingAppointment = null; pendingShift = null; lastChronicleId = ''; sleepEditingDay = ''; agendaDay = ''; agendaEntries = []; showOtherMailQuestions = false; }
 
   function openSleepQuestion() {
     const sleep = ctx.sleepCheckIn();
     if (!sleep) return null;
     if (sleep.plan.morning === sleepEditingDay) return sleep;
-    return sleep.plan.status === 'question' && !proposal && !pendingAppointment && !pendingCase && !draft ? sleep : null;
+    return sleep.plan.status === 'question' && !proposal && !pendingAppointment && !pendingCase && !pendingShift && !draft ? sleep : null;
   }
   function sleepMessage({ plan }) {
     return [sleepQuestion(plan, ctx.name()), sleepCalendarNote(plan)].filter(Boolean).join(' ');
@@ -433,6 +434,7 @@ export function makeAssistant(ctx, currentAccounts) {
       (!busy ? controls + sleepBubble(sleep) + mailQuestion() : '<p class="hint assistant-running" role="status">Einen Moment …</p>');
   }
   function open(autoLunch = false, sleepDay = '') {
+    if (autoLunch || sleepDay) pendingShift = null;
     sleepEditingDay = sleepDay;
     let shownSleep = openSleepQuestion();
     const dialog = openDialog('LifeCase-Assistent', '<div class="assistant-thread" aria-live="polite">' + content(shownSleep) + '</div>' +
@@ -483,6 +485,7 @@ export function makeAssistant(ctx, currentAccounts) {
       }
     }
     function find(epoch) {
+      pendingShift = null;
       target = '';
       proposal = null;
       return suggestLunch({ date: today(), duration: 45 }, epoch);
@@ -518,7 +521,7 @@ export function makeAssistant(ctx, currentAccounts) {
         else run(epoch => chooseDossier(id, epoch));
         return;
       }
-      if (control?.hasAttribute('data-assistant-mail-review')) { ctx.reviewMailSuggestion(control.dataset.assistantMailReview); return; }
+      if (control?.hasAttribute('data-assistant-mail-review')) { pendingShift = null; ctx.reviewMailSuggestion(control.dataset.assistantMailReview); return; }
       if (control?.hasAttribute('data-care-review')) { reviewAppointment(); return; }
       if (control?.hasAttribute('data-care-discard')) {
         pendingAppointment = null;
@@ -537,9 +540,45 @@ export function makeAssistant(ctx, currentAccounts) {
       const text = field.value.trim();
       if (!text) return;
       const question = shownSleep;
+      const shiftEnd = readWorkShiftEnd(text, pendingShift);
+      if (pendingShift && isNo(text)) {
+        pendingShift = null;
+        field.value = '';
+        pendingMessage = '';
+        add('user', text);
+        add('assistant', 'Schichtentwurf verworfen. Nichts wurde gespeichert.');
+        draw();
+        return;
+      }
+      if (shiftEnd) {
+        field.value = '';
+        pendingMessage = '';
+        add('user', text);
+        if (shiftEnd.status === 'ambiguous') {
+          add('assistant', 'Welche der beiden Uhrzeiten ist das Ende deiner Schicht?');
+          draw();
+          return;
+        }
+        if (shiftEnd.status === 'too_early') {
+          add('assistant', 'Das Ende liegt vor dem Beginn. Nenne eine spätere Uhrzeit oder erfasse eine Nachtschicht im Kalender mit Enddatum.');
+          draw();
+          return;
+        }
+        pendingShift = null;
+        if (shiftEnd.status === 'expired') {
+          add('assistant', 'Der Beginn liegt inzwischen in der Vergangenheit. Nenne Tag und Beginn bitte erneut.');
+          draw();
+          return;
+        }
+        add('assistant', 'Prüfe deine Arbeitsschicht vor dem Speichern.');
+        editRecord('Kalender', null, ctx, shiftEnd.fields);
+        return;
+      }
+      // An explicitly labelled mail correction still goes through the normal mail path.
       const mail = mailQuestions();
       const reply = mail.length ? mailProposalReply(text) : null;
       if (reply) {
+        pendingShift = null;
         field.value = '';
         pendingMessage = '';
         add('user', text, '', '', 'Der Nutzer hat eine lokale Rückfrage zu einem Mailvorschlag beantwortet.');
@@ -572,10 +611,15 @@ export function makeAssistant(ctx, currentAccounts) {
       field.value = '';
       pendingMessage = '';
       add('user', text);
+      pendingShift = null;
       if (shift) {
         if (shift.status === 'ready') {
           add('assistant', 'Ich habe eine Arbeitsschicht erkannt. Prüfe den Entwurf vor dem Speichern.');
           editRecord('Kalender', null, ctx, shift.fields);
+        } else if (shift.status === 'missing_end') {
+          pendingShift = shift.fields;
+          add('assistant', 'Bis wann arbeitest du? Beginn: ' + showDate(shift.fields.date) + ' um ' + shift.fields.time + ' Uhr.');
+          draw();
         } else {
           add('assistant', 'Für die Schicht brauche ich den Tag sowie Beginn und Ende, zum Beispiel «Morgen arbeite ich von 10:30 bis 18:00».');
           draw();

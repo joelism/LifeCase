@@ -397,3 +397,37 @@ test('mobile chat opens an explicit shift as an editable unsaved Arbeitsschicht'
   assert.deepEqual(f.calendarWrites,[]);
   assert.deepEqual(f.AI,[]);
 });
+
+test('22:29: a bare end time answers the shift question and does not change an open mail proposal', async t => {
+  const f=await fixture(t,false,true,'unconfirmed');
+  const {page}=f;
+  await page.getByRole('navigation',{name:'Mobile Navigation'}).getByRole('button',{name:/Chat mit LifeCase/}).click();
+  const field=page.getByRole('textbox',{name:'Deine Nachricht'});
+  const send=page.getByRole('button',{name:'Nachricht senden'});
+  await page.getByText('Ein Mailtermin braucht deine Prüfung:').waitFor();
+  await field.fill('Morgen arbeite ich ab 10:30'); await send.click();
+  await page.getByText(/Bis wann arbeitest du/).waitFor();
+  await field.fill('18:00'); await send.click();
+  const form=page.locator('dialog form');
+  assert.equal(await form.locator('[name=kind]').inputValue(),'Schicht');
+  assert.equal(await form.locator('[name=date]').inputValue(),'2026-12-03');
+  assert.equal(await form.locator('[name=time]').inputValue(),'10:30');
+  assert.equal(await form.locator('[name=endTime]').inputValue(),'18:00');
+  assert.deepEqual(f.calendarWrites,[]);
+  assert.deepEqual(f.AI,[]);
+});
+
+test('an explicit mail correction still opens mail review after a pending shift', async t => {
+  const f=await fixture(t,false,true,'unconfirmed');
+  const {page}=f;
+  await page.getByRole('navigation',{name:'Mobile Navigation'}).getByRole('button',{name:/Chat mit LifeCase/}).click();
+  const field=page.getByRole('textbox',{name:'Deine Nachricht'});
+  const send=page.getByRole('button',{name:'Nachricht senden'});
+  await page.getByText('Ein Mailtermin braucht deine Prüfung:').waitFor();
+  await field.fill('Morgen arbeite ich ab 10:30'); await send.click();
+  await page.getByText(/Bis wann arbeitest du/).waitFor();
+  await field.fill('Mailtermin: 15:30'); await send.click();
+  await page.getByText(/Beispielbeleg: Für das Gespräch/).waitFor();
+  assert.equal(await page.locator('input[name=time]').inputValue(),'15:30');
+  assert.deepEqual(f.calendarWrites,[]);
+});

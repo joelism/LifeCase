@@ -64,3 +64,20 @@ test('chat detects an explicit work shift without treating a discussion about wo
   assert.equal(interpretWorkShift('Ich arbeite morgen nicht.', now),null);
   assert.equal(interpretWorkShift('Morgen arbeite ich von 10:30 bis 18:00 oder 19:00.', now).status,'clarify');
 });
+
+test('a shift asks only for the end, without claiming ambiguous or explicitly labelled times', async () => {
+  const { interpretWorkShift, readWorkShiftEnd } = await import('../src/calendar-assistant.js');
+  const now = new Date('2026-12-02T21:29:00Z');
+  const partial = interpretWorkShift('Morgen arbeite ich ab 10:30.',now);
+  assert.equal(partial.status,'missing_end');
+  assert.equal(partial.fields.date,'2026-12-03');
+  for (const reply of ['Bis 18:00.', '18:00', '18 Uhr', 'bis 18']) {
+    assert.deepEqual(readWorkShiftEnd(reply,partial.fields,now),{status:'ready',fields:{...partial.fields,endTime:'18:00'}});
+  }
+  for (const reply of ['Mailtermin: 18:00','Ich stehe um 18:00 auf']) {
+    assert.equal(readWorkShiftEnd(reply,partial.fields,now),null);
+  }
+  assert.equal(readWorkShiftEnd('18:00 oder 19:00',partial.fields,now).status,'ambiguous');
+  assert.equal(readWorkShiftEnd('08:00',partial.fields,now).status,'too_early');
+  assert.equal(readWorkShiftEnd('18:00',partial.fields,new Date('2026-12-04T10:00:00Z')).status,'expired');
+});
