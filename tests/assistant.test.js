@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { duplicateAppointment, interpretAppointment, markCalendarSpacing } from '../src/calendar-assistant.js';
+import { appointmentDayQuestion, duplicateAppointment, interpretAppointment, markCalendarSpacing } from '../src/calendar-assistant.js';
 import { calendarEntries, monthBefore, reminderDue } from '../src/model.js';
 import { displayedAgenda } from '../src/connected-model.js';
 import { authorizationUrl, driveOriginal, listDriveFiles } from '../supabase/functions/lifecase-connect/providers.js';
@@ -96,4 +96,12 @@ test('legacy chat fragments show safe short titles and never infer a missing sub
   const incomplete = { ...row, fields:{ ...row.fields, title:'Ja gesagt am selben tag, nächster' } };
   assert.equal(calendarRecordTitle(incomplete), 'Termin · Titel prüfen');
   assert.equal(legacyChatAppointment(incomplete).title, '');
+});
+
+test('structured date check asks about alternatives but does not confuse a redundant weekday or follow-up', () => {
+  const now = new Date('2026-12-02T13:00:00Z');
+  assert.equal(appointmentDayQuestion('Ich habe morgen oder Freitag um 14:30 einen Arzttermin', now),
+    'An welchem der beiden Tage ist der Termin: am 03.12.2026 oder am 04.12.2026?');
+  assert.equal(appointmentDayQuestion('Am Donnerstag, 03.12.2026, um 14:30', now), '');
+  assert.equal(appointmentDayQuestion('Freitag um 14:30', now), '');
 });

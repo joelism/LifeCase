@@ -4,7 +4,7 @@ import { openAppointmentDraft, readAppointmentDraft } from './appointment-dialog
 import { assistantChronicleFields, dossierEntries, findAssistantDossier, reviewChronicleDossier } from './assistant-dossiers.js';
 import { archive, records, saveIntakeRecord, saveRecord, message, userError } from './backend.js';
 import { connection } from './connections-api.js';
-import { calendarRecordTitle, duplicateAppointment, interpretAppointment, interpretTask } from './calendar-assistant.js';
+import { appointmentDayQuestion, calendarRecordTitle, duplicateAppointment, interpretAppointment, interpretTask } from './calendar-assistant.js';
 import { displayedAgenda, expandEvents, providers } from './connected-model.js';
 import { errorAt, openDialog } from './editor.js';
 import { icon } from './icons.js';
@@ -160,7 +160,10 @@ export function makeAssistant(ctx, currentAccounts) {
   async function addAppointment(text, epoch) {
     const result = interpretAppointment(text, draft, new Date(), lastDate);
     draft = result.draft;
-    if (result.status !== 'ready') { add('assistant', prompts[result.status]); return; }
+    if (result.status !== 'ready') {
+      add('assistant', (result.status === 'ambiguous' && appointmentDayQuestion(text)) || prompts[result.status]);
+      return;
+    }
     await beginAppointment(result.draft, epoch);
   }
   async function beginAppointment(fields, epoch, dossier = null) {
@@ -278,6 +281,10 @@ export function makeAssistant(ctx, currentAccounts) {
     if (fallback || result.action === 'sleep') {
       const answer = fallback ?? { date: result.date, wake: result.time };
       return recordSleepReply(answer, '', epoch, question);
+    }
+    if (result.action === 'appointment') {
+      const clarifyDay = appointmentDayQuestion(transcript.at(-1).content);
+      if (clarifyDay) { add('assistant', clarifyDay); return; }
     }
     if (result.action === 'workspace') return workspace.execute(result, transcript.at(-1).content, epoch);
     if (result.action === 'chronicle' || result.action === 'case_overview' ||

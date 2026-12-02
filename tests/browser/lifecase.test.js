@@ -25,7 +25,7 @@ async function fixture(t,installed=false) {
   if (installed) await context.addInitScript(()=>{Object.defineProperty(navigator,'standalone',{value:true});});
   let allowed=false,ready=false,logins=0,refreshes=0,patches=0,confirmScope;
   let row=structuredClone(baseRecord);
-  const writes=[],errors=[];
+  const writes=[],errors=[],calendarWrites=[];
   const user={id:userId,email:account,role:'authenticated',aud:'authenticated',user_metadata:{},app_metadata:{}};
   const payload=Buffer.from(JSON.stringify({sub:userId,aal:'aal2',exp:Math.round(Date.now()/1000)+3600})).toString('base64url');
   const session={access_token:'eyJhbGciOiJub25lIn0.'+payload+'.fixture',refresh_token:'fixture-refresh',
@@ -61,6 +61,7 @@ async function fixture(t,installed=false) {
       }
       return json(route,single?row:[row]);
     }
+    if (url.pathname.includes('/rpc/') && req.method()==='POST') calendarWrites.push(req.postDataJSON());
     if (url.pathname.startsWith('/rest/v1/')) return json(route,[]);
     if (url.pathname.endsWith('/lifecase-connect')){
       const p=req.postDataJSON();
@@ -71,6 +72,9 @@ async function fixture(t,installed=false) {
         case 'assistant-briefing': return json(route,{action:'briefing',text:'Dein Überblick.',help:''});
         case 'mail': return json(route,{rows:[],next:''});
         case 'assistant': {
+          if (p.messages.at(-1).content.includes('Freitag oder Montag')) {
+            return json(route,{action:'appointment',fields:{title:'Kontrolltermin',date:'2027-01-01',time:'14:30'}});
+          }
           const shopping=p.messages.at(-1).content.includes('Milch');
           return json(route,{action:'workspace',operation:shopping?'shopping_add':'mail_draft',section:'',query:'',position:0,provider:'',from:'',through:'',
             pairs:shopping?[{key:'Milch',value:'2 Liter'},{key:'Brot',value:''}]:[{key:'to',value:'person@example.org'},{key:'subject',value:'Einladung'},{key:'body',value:'Danke für die Einladung.'}]});
@@ -93,7 +97,7 @@ async function fixture(t,installed=false) {
     await page.getByRole('textbox',{name:'Deine Nachricht'}).fill(text);
     await page.getByRole('button',{name:'Nachricht senden'}).click();
   };
-  return {page,context,writes,errors,ask,get row(){return row;},get logins(){return logins;},get refreshes(){return refreshes;},get patches(){return patches;},
+  return {page,context,writes,errors,calendarWrites,ask,get row(){return row;},get logins(){return logins;},get refreshes(){return refreshes;},get patches(){return patches;},
     grant:()=>{assert.equal(ready,true);assert.equal(confirmScope.separateWindow,true);allowed=true;}};
 }
 test('shared iPhone-sized browser tab keeps its draft and login through provider consent',async t=>{
@@ -130,5 +134,13 @@ test('installed-mode reload renews an expired session and simultaneous shopping 
   await f.page.locator('dialog [data-close]').first().click();
   await f.page.locator('[data-view="Einkaufen"]').last().click();
   await f.page.getByText('2 Liter',{exact:true}).waitFor();
+  assert.deepEqual(f.errors,[]);
+});
+
+test('an ambiguous appointment makes the bundled app ask instead of saving the model guess',async t=>{
+  const f=await fixture(t);
+  await f.ask('Ich habe Freitag oder Montag um 14:30 einen Kontrolltermin.');
+  await f.page.getByText(/An welchem der beiden Tage ist der Termin/).waitFor();
+  assert.deepEqual(f.calendarWrites,[]);
   assert.deepEqual(f.errors,[]);
 });

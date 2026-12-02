@@ -7,7 +7,7 @@ const words = line => line.toLocaleLowerCase('de-CH').match(/[\p{L}]+/gu) ?? [];
 const fixedPattern = /fest(?:gelegt|e[rn]?)|bestätig|vereinbart|findet\b|erinnerung|einladung|terminbestätigung|appointment\b|confirmed|scheduled/i;
 const appointmentPattern = /\b(?:termin\w*|sprechstunde|gespräch\w*|arzt\w*|quartal\w*gespräch|sitzung|besprechung|meeting|appointment|interview|consultation|einladung|reservation)\b/i;
 const canceledPattern = /abgesagt|absage|annulliert|cancel(?:led|ed|lation)|storniert|verschoben|terminänderung|reschedul|neu vereinbaren|nicht stattfinden/i;
-const uncertainPattern = /voraussichtlich|unverbindlich|würde.{0,40}passen|alternativ|terminvorschlag|könnten|falls.{0,40}passt|möchtest du|tentative|proposed|subject to change/i;
+const uncertainPattern = /\b(?:verfügbar|zeitfenster|welche uhrzeit|wann.{0,30}passen|würde.{0,20}passen|availability)\b|voraussichtlich|unverbindlich|würde.{0,40}passen|alternativ|terminvorschlag|könnten|falls.{0,40}passt|möchtest du|tentative|proposed|subject to change/i;
 const noisePattern = /\b(?:bestellung|rechnung|zahlung|lieferung|abo|newsletter|angebot|nur gültig|öffnungszeit\w*|unsubscribe|shipment|invoice|newsletter|discount|sale)\b/i;
 
 const training = {
@@ -94,10 +94,23 @@ export function readTimeRanges(text) {
     return from !== to ? [{ time: from, endTime: to, evidence: match[0].trim(), index: match.index + match[0].indexOf(match[1]) }] : [];
   });
 }
-function appointmentTimes(text) {
-  const ranges = readTimeRanges(text);
-  if (ranges.length) return ranges;
-  return [...text.matchAll(timePattern)].map(match => ({ time: pad(Number(match[1] || match[3])) + ':' + (match[2] || match[4] || '00'), endTime: '', evidence: match[0] }));
+const nonAppointmentClock = /(?<!\p{L})(?:[öo]ffnungszeit\p{L}*|sprechzeiten|telefonzeit\p{L}*|erreichbar|opening hours|office hours|arrival time|check[- ]in|verfügbar|zeitfenster|availability|welche uhrzeit)\b|\b(?:bitte|please)\b.{0,65}\b(?:erscheinen|eintreffen|arrive)\b/iu;
+
+function appointmentTimes(text, mode) {
+  // Keep dates and dotted clock times intact while separating unrelated clauses.
+  const clauses = mode === 'mail' ? text.split(/(?<=[.!?])\s+(?=\p{Lu})|[;|]\s*/u) : [text];
+  return [...new Map(clauses.flatMap(clause => {
+    if (mode === 'mail' && nonAppointmentClock.test(clause)) return [];
+    const ranges = readTimeRanges(clause);
+    let rest = clause;
+    for (const range of [...ranges].reverse()) {
+      const length = range.evidence.replace(/^\D+/, '').length;
+      rest = rest.slice(0, range.index) + ' '.repeat(length) + rest.slice(range.index + length);
+    }
+    return [...ranges, ...[...rest.matchAll(timePattern)].map(match => ({
+      time: pad(Number(match[1] || match[3])) + ':' + (match[2] || match[4] || '00'), endTime: '', evidence: match[0],
+    }))];
+  }).map(item => [item.time + '|' + item.endTime, item])).values()];
 }
 function withoutDates(line, matches) {
   let copy = line;
@@ -111,15 +124,17 @@ function documentTitle(lines, source) {
   const plausible = lines.find(line => appointmentPattern.test(line) && !readDates(line).length && line.length <= 85);
   return clean(source || plausible || 'Termin aus Dokument', 160);
 }
-function currentText(body) {
-  const lines = String(body ?? '').replace(/\r/g, '').slice(0, 24000).split('\n').slice(0, 180);
+export function currentMailText(body) {
+  const lines = String(body ?? '').replace(/\r/g, '').slice(0, 24000)
+    .split(/\s*\\?(?:-{3,}\s*(?:ursprüngliche nachricht|original message|weitergeleitete nachricht)\s*-{3,})/i)[0]
+    .split('\n').slice(0, 180);
   const quote = lines.findIndex(line => /^\s*(?:>{1,}|_{5,}|[- ]{3,}(?:original (?:message|nachricht)|weitergeleitete nachricht)|on .+wrote:|am .+schrieb\b.*:)\s*/i.test(line));
   return lines.slice(0, quote < 0 ? lines.length : quote).map(line => line.trim()).filter(Boolean);
 }
 const locationPattern = /^(?:ort|adresse|treffpunkt|location|wo)\s*:\s*(.+)$/i;
 
 export function detectAppointments({ subject = '', body = '', reference = new Date(), mode = 'mail' }) {
-  const lines = currentText(body);
+  const lines = currentMailText(body);
   if (subject) lines.unshift(clean(subject, 250));
   const referenceDay = swissDay.format(reference);
   const complete = lines.slice(0, 24).join(' ');
@@ -135,9 +150,11 @@ export function detectAppointments({ subject = '', body = '', reference = new Da
     const dates = readDates(line, reference);
     if (!dates.length) continue;
     const base = withoutDates(line, dates);
-    const immediate = appointmentTimes(base);
-    const neighbor = !immediate.length && dates.length === 1 ? [lines[index + 1], lines[index - 1]].find(text => text && !readDates(text, reference).length && appointmentTimes(text).length) : '';
-    const times = immediate.length ? immediate : neighbor ? appointmentTimes(neighbor) : [];
+    const immediate = appointmentTimes(base, mode);
+    const neighbors = !immediate.length && dates.length === 1 ? [lines[index + 1], lines[index - 1]]
+      .filter(text => text && !readDates(text, reference).length && appointmentTimes(text, mode).length) : [];
+    const times = immediate.length ? immediate : [...new Map(neighbors.flatMap(text => appointmentTimes(text, mode))
+      .map(item => [item.time + '|' + item.endTime, item])).values()];
     const localLine = [lines[index - 1], line, lines[index + 1]].filter(Boolean).join(' ');
     const cleanSignal = eventSignal && (fixedPattern.test(headline) || appointmentScore(headline + ' ' + localLine) >= 0.73);
     for (const [position, date] of dates.entries()) {
@@ -146,10 +163,10 @@ export function detectAppointments({ subject = '', body = '', reference = new Da
       const key = [date.date, when?.time || ''].join('|');
       if (!candidates.has(key)) candidates.set(key, {
         title, date: date.date, time: when?.time || '', endTime: when?.endTime > when?.time ? when.endTime : '',
-        location: clean(place), evidence: clean(line + (neighbor ? ' · ' + neighbor : ''), 400),
+        location: clean(place), evidence: clean([line, ...neighbors].join(' · '), 400),
         automatic: Boolean(when && cleanSignal && !ambiguous && dates.length === 1 && times.length === 1 &&
           (date.explicitYear || Date.parse(date.date) - Date.parse(referenceDay) <= 90 * 86400000)),
-        reviewReason: canceledPattern.test(complete) ? 'Absage oder Verschiebung' : ambiguous ? 'Termin möglicherweise unverbindlich' : '',
+        reviewReason: canceledPattern.test(complete) ? 'Absage oder Verschiebung' : ambiguous ? 'Termin möglicherweise unverbindlich' : !when ? 'Startzeit bitte prüfen' : '',
       });
     }
   }
@@ -162,7 +179,7 @@ export function detectAppointments({ subject = '', body = '', reference = new Da
 export function detectShifts(text, reference = new Date()) {
   const rows = [];
   let activeDate = '';
-  for (const line of currentText(text)) {
+  for (const line of currentMailText(text)) {
     const rawShifts = readTimeRanges(line);
     const dates = readDates(line, reference).filter(date => !rawShifts.some(shift => shift.index === date.index &&
       (activeDate || readDates(line.slice(0, shift.index), reference).length)));

@@ -80,3 +80,35 @@ test('shopping list exposes quantities, escaped labels, and the open count', () 
   assert.match(html, /Tomaten &lt; 1 kg/);
   assert.match(html, /Abgehakt · 1/);
 });
+
+test('mail distinguishes explicit appointment time from opening hours and requires review when no time is clear', () => {
+  const subject = 'Terminbestätigung';
+  const lookup = body => detectAppointments({ subject, body, reference })[0];
+  const confirmed = lookup('Ihr Termin am 03.12.2026 ist um 15:30 Uhr. Unsere Öffnungszeiten sind 08:00–12:00 Uhr.');
+  assert.equal(confirmed.time, '15:30');
+  assert.equal(confirmed.automatic, true);
+  const sameClause = lookup('Ihr Termin am 03.12.2026 ist um 15:30 Uhr, unsere Öffnungszeiten sind 08:00–12:00 Uhr.');
+  assert.equal(sameClause.automatic, false);
+  const noTime = lookup('Ihr Termin ist am 03.12.2026.\nÖffnungszeiten 08:00–12:00 Uhr.');
+  assert.equal(noTime.time, '');
+  assert.equal(noTime.automatic, false);
+  const conflicting = lookup('Start: 09:00 Uhr\nIhr Termin am 03.12.2026\nBeginn: 11:00 Uhr');
+  assert.equal(conflicting.time, '');
+  assert.equal(conflicting.automatic, false);
+  const timeRange = lookup('Ihr Termin am 03.12.2026 ist von 14:00 bis 15:00 Uhr.');
+  assert.deepEqual([timeRange.time, timeRange.endTime, timeRange.automatic], ['14:00','15:00',true]);
+});
+
+test('availability ends and quoted dates are never automatically recorded as appointment starts', () => {
+  const subject = 'Terminanfrage gemeinsames Gespräch';
+  const availability = 'Wir sind am Donnerstag, 3. Dezember, zwischen 14 und 18 Uhr verfügbar. Welche Uhrzeit passt?';
+  const lookup = body => detectAppointments({subject, body, reference});
+  const [proposal] = lookup(availability);
+  assert.equal(proposal.date, '2026-12-03');
+  assert.equal(proposal.time, '');
+  assert.equal(proposal.automatic, false);
+  assert.deepEqual(lookup('Um 15.00 Uhr würde passen. Ich schicke eine Einladung. \\-----Ursprüngliche Nachricht----- ' + availability), []);
+  const [confirmed] = lookup('Der Termin ist am 03.12.2026 um 15 Uhr bestätigt. -----Ursprüngliche Nachricht----- ' + availability);
+  assert.equal(confirmed.time, '15:00');
+  assert.equal(confirmed.automatic, true);
+});

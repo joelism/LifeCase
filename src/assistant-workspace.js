@@ -1,3 +1,4 @@
+import { currentMailText } from '../supabase/functions/lifecase-connect/appointment-intake.js';
 import { appointmentCheckIns, checkInQuestion } from './appointment-care.js';
 import { namedRows, normalize, recordSeeds, replyRecipient, shoppingFields } from './assistant-actions.js';
 import { archive, ensureShoppingList, findRecord, message, records, userError } from './backend.js';
@@ -224,7 +225,7 @@ export function makeWorkspace(ctx, add) {
       const file=()=>ctx.importAssistantMail(mail,item=>connection('file',{provider,id,attachment:item.id,account:row.account},true));
       if (cmd.operation==='mail_file') return file();
       if (cmd.operation==='mail_plan') {
-        const plan=await connection('assistant-reading',{reading:{mode:'plan',request,source:('Nachricht vom '+showDate(mail.date)+'\n'+source).slice(0,10000)}}); guard();
+        const plan=await connection('assistant-reading',{reading:{mode:'plan',request,source:('Empfangen am (kein Termindatum): '+showDate(mail.date)+'\nBetreff: '+mail.subject+'\n\n'+currentMailText(mail.text).join('\n')).slice(0,10000)}}); guard();
         if (plan.action!=='mail_plan' || !plan.fields) throw userError('Der Kalenderentwurf konnte nicht erstellt werden.');
         if (!plan.fields.title) return show('Welchen Termin oder welche Frist aus dieser Mail möchtest du übernehmen?',[], 'Die Ausgangsmail ist ausgewählt. Für eine Rückfrage zu einem Termin daraus erneut mail_plan verwenden.');
         editRecord('Kalender',null,ctx,plan.fields);

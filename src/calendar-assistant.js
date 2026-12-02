@@ -39,6 +39,20 @@ function readDays(text, reference) {
   }), ...relativeDays];
   return [...relativeDays, ...weekdays];
 }
+// The chat model chooses one action. Do not let it choose an offered date on the user's behalf.
+export function appointmentDayQuestion(input, reference = new Date()) {
+  const text = String(input ?? '');
+  const dates = [...new Set(readDays(text, reference).map(item => item.date))];
+  if (dates.length < 2) return '';
+  const dateLabel = value => {
+    const [year, month, day] = value.split('-');
+    return day + '.' + month + '.' + year;
+  };
+  if (dates.length === 2 && /\b(?:oder|alternativ|entweder)\b/iu.test(text)) {
+    return 'An welchem der beiden Tage ist der Termin: am ' + dateLabel(dates[0]) + ' oder am ' + dateLabel(dates[1]) + '?';
+  }
+  return 'Ich sehe mehrere mögliche Tage. An welchem Tag soll ich welchen Termin eintragen?';
+}
 function hideSpans(text, spans) {
   let copy = text;
   for (const part of [...spans].sort((a, b) => b.index - a.index)) {
