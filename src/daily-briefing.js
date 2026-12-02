@@ -68,7 +68,7 @@ export function makeDailyBriefing(ctx) {
       if (epoch === ctx.epoch() && response.action === 'briefing' && typeof response.text === 'string') result = response;
     } catch { /* The calendar and concrete suggestions still use local data. */ }
     finally {
-      if (epoch === ctx.epoch()) { busy = false; if (ctx.view() === 'Übersicht') ctx.render(); }
+      if (epoch === ctx.epoch()) { busy = false; if (ctx.view() === 'Tagesbrief') ctx.render(); }
     }
   }
   function view(snapshot) {

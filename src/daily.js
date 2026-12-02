@@ -26,7 +26,7 @@ export function makeDaily(ctx, getAccounts) {
   let listBusy = false;
   const activeLists = () => ctx.rows().filter(row => sectionOf(row) === 'Einkaufen' && isActive(row));
   const currentList = () => activeLists().find(row => row.id === state.listId) ?? activeLists()[0];
-  const refreshView = () => { if (['Terminprüfung','Übersicht'].includes(ctx.view())) ctx.render(); };
+  const refreshView = () => { if (['Terminprüfung','Übersicht','Tagesbrief'].includes(ctx.view())) ctx.render(); };
   function reset() { lastLoad = 0; pendingLoad = null; listBusy = false; Object.assign(state, initial()); }
   function load(force = false) {
     if (pendingLoad) return pendingLoad;

@@ -23,7 +23,7 @@ const statusColor = value => ({ Abgeschlossen: 'positive', Erledigt: 'positive',
 
 export const brand = '<span class="brand"><span class="brand-mark">' + icon('logo', 25) + '</span><span>LifeCase</span></span>';
 const navGroups = [
-  ['Alltag', ['Übersicht', 'Meine Woche', 'Kalender', 'Entscheidungen', 'Posteingang', 'Erinnerungen']],
+  ['Alltag', ['Übersicht', 'Meine Woche', 'Kalender', 'Entscheidungen', 'Posteingang', 'Erinnerungen', 'Tagesbrief']],
   ['Unterlagen', ['Fälle', 'Beweismittel', 'Scannen', 'Google Drive', 'Chronik', 'Gespräche', 'Personen']],
   ['Gesundheit', ['Gesundheit', 'Arztzeugnisse', 'Rezepte', 'Gesundheitsdaten']],
   ['Weitere Werkzeuge', ['Einkaufen', 'Terminprüfung', 'PDF-Export', 'Verbindungen']],
@@ -114,11 +114,6 @@ function externalStatus(connected) {
   return messages + (connected.calendarLoading ? '<p class="hint calendar-sync" role="status">Externe Kalender werden geladen …</p>' : '');
 }
 
-function shortcut(symbol, label, action, target) {
-  return '<button type="button" class="dash-shortcut" data-' + action + '="' + esc(target) + '"><span class="tile-icon">' +
-    icon(symbol, 19) + '</span><span>' + esc(label) + '</span>' + icon('right', 14) + '</button>';
-}
-
 export function checkInPanel(rows, limit = rows.length) {
   if (!rows.length) return '';
   return panel('Nach dem Termin', rows.slice(0, limit).map(row =>
@@ -130,7 +125,44 @@ export function checkInPanel(rows, limit = rows.length) {
   rows.length > limit ? jump('Alle Rückfragen', 'view', 'Erinnerungen') : '');
 }
 
-export function dashboard(rows, loading, connected, { name = '', suggestions = 0, commitments = {}, briefing = '', sleep = '' } = {}) {
+function timelineEntry(item) {
+  const event = item.external;
+  const row = item.row;
+  const [symbol, color] = kindStyle[item.kind] ?? ['calendar', ''];
+  const target = item.shifts ? ['workday', row.id] :
+    event ? ['external-open', event.provider + '|' + event.id + '|' + event.date] : ['open', row.id];
+  const detail = item.shifts ? ['Schicht', lunchLabel(item.lunch)] :
+    event ? [providers[event.provider].calendar, event.location] : [item.kind, value(row, 'location')];
+  const when = item.time || (event?.allDay ? 'Ganztägig' : 'Ohne Zeit');
+  const until = item.time && item.endTime && item.time !== item.endTime ? '<small>bis ' + esc(item.endTime) + '</small>' : '';
+  return '<li><button type="button" class="focus-entry" data-' + target[0] + '="' + esc(target[1]) + '"><span class="focus-time"><strong>' +
+    esc(when) + '</strong>' + until + '</span><span class="focus-marker ' + color + '">' + icon(symbol, 16) + '</span>' +
+    '<span class="focus-entry-copy"><strong>' + esc(event ? event.title : calendarRecordTitle(row)) + '</strong><small>' +
+    esc(detail.filter(Boolean).join(' · ')) + '</small>' + spacingTag(item) + '</span>' + icon('right', 15) + '</button></li>';
+}
+
+export function dashboard(rows, loading, connected, { name = '', suggestions = 0 } = {}) {
+  const day = today();
+  const active = rows.filter(isActive);
+  const current = groupWorkdays(displayedAgenda(active, connected.events))
+    .filter(item => item.state === 'Offen' && item.date === day);
+  const visible = current.slice(0, 4);
+  const waiting = loading || connected.calendarLoading;
+  const status = waiting ? 'Dein Tagesplan wird geladen …' : connected.calendarErrors.length ?
+    'Der externe Kalender konnte nicht geladen werden.' : 'Heute steht nichts an.';
+  const alert = suggestions ? '<div class="focus-review">' + icon('tasks', 17) +
+    jump(suggestions === 1 ? '1 Terminvorschlag prüfen' : suggestions + ' Terminvorschläge prüfen', 'view', 'Entscheidungen') + '</div>' : '';
+  return '<div class="today-focus"><header class="focus-heading"><div><time datetime="' + esc(day) + '">' +
+    esc(labels.format(new Date())) + '</time><h1>Heute</h1><p>' + esc(name ? 'Hey, ' + name : 'Schön, dass du da bist.') +
+    '</p></div>' + button('Erfassen', 'quick', '', 'plus', 'primary') + '</header><section class="focus-agenda" aria-labelledby="focus-agenda-title">' +
+    '<div class="focus-agenda-heading"><h2 id="focus-agenda-title">Tagesplan</h2>' + jump(current.length > visible.length ?
+      'Alle ' + current.length + ' anzeigen' : 'Zum Kalendertag', 'calendar-today') + '</div>' +
+    (visible.length ? '<ol class="focus-timeline">' + visible.map(timelineEntry).join('') + '</ol>' : '<div class="focus-empty" role="status">' +
+      icon('calendar', 22) + '<p>' + esc(status) + '</p></div>') +
+    (visible.length ? externalStatus(connected) : '') + '</section>' + alert + '</div>';
+}
+
+export function dailyDetails(rows, loading, connected, { suggestions = 0, commitments = {}, briefing = '', sleep = '' } = {}) {
   const day = today();
   const active = rows.filter(isActive);
   const openCases = active.filter(row => sectionOf(row) === 'Fälle' && value(row, 'status') !== 'Abgeschlossen').length;
@@ -149,7 +181,6 @@ export function dashboard(rows, loading, connected, { name = '', suggestions = 0
   const lunchNudge = slot ? '<section class="lunch-nudge panel"><span class="tile-icon positive">' + icon('sun', 20) +
     '</span><div><strong>Platz für deine Mittagspause</strong><p>' + esc(slot.time + '–' + slot.endTime) +
     '</p></div>' + button('Vorschlag prüfen', 'assistant-lunch', '', 'arrow') + '</section>' : '';
-  const greeting = name ? 'Hey, ' + name : 'Willkommen zurück';
   const todayPanel = panel('Heute', todaysItems.length ? todaysItems.slice(0, 4).map(item => agendaRow(item, true)).join('') :
     empty('calendar', loading ? 'Wird synchronisiert …' : 'Heute steht nichts an'), jump('Tagesansicht', 'calendar-today'));
   const upcomingPanel = panel('Demnächst', upcoming.length ? upcomingRows(upcoming.slice(0, 3)) :
@@ -167,21 +198,10 @@ export function dashboard(rows, loading, connected, { name = '', suggestions = 0
       '</strong>' + icon('right', 14) + '</button>').join('') :
       '<div class="glance-clear">' + icon('check', 17) + '<p>' + (loading ? 'Wird synchronisiert …' : 'Gerade nichts offen.') + '</p></div>') +
     '</div></section>';
-  const summary = loading ? 'Dein Tagesplan wird geladen.' : todaysItems.length === 0 ? 'Heute steht nichts im Tagesplan.' :
-    todaysItems.length === 1 ? 'Ein Eintrag in deinem Tagesplan.' : todaysItems.length + ' Einträge in deinem Tagesplan.';
   const checkIns = checkInPanel(appointmentCheckIns(active), 2);
-  const assistantCard = '<section class="assistant-card panel"><span class="tile-icon">' + icon('spark', 20) +
-    '</span><div><h2>LifeCase-Assistent</h2><p>Frag nach deinem Tag oder erfasse einen Eintrag in deinen eigenen Worten.</p>' +
-    jump('Assistent öffnen', 'assistant') + '</div></section>';
-  return '<header class="day-welcome"><div class="welcome-copy"><time class="day-date" datetime="' + esc(day) + '">' + esc(labels.format(new Date())) +
-    '</time><h1>' + esc(greeting) + '</h1><p>' + esc(summary) + '</p><div class="actions">' +
-    button('Eintrag erfassen', 'quick', '', 'plus', 'primary') + button('Meine Woche', 'view', 'Meine Woche', 'week', 'day-week') +
-    '</div></div><span class="welcome-art" aria-hidden="true"><i></i><i></i><i></i></span></header>' + externalStatus(connected) +
-    '<nav class="dash-shortcuts" aria-label="Schnellzugriff">' +
-    shortcut('camera', 'Scannen', 'scan-start', 'document') + shortcut('mail', 'Posteingang', 'view', 'Posteingang') +
-    shortcut('tasks', 'Entscheidungen', 'view', 'Entscheidungen') + shortcut('file', 'Dokumente', 'view', 'Beweismittel') +
-    '</nav><div class="dashboard-flow"><div class="dashboard-agenda">' + todayPanel + lunchNudge + upcomingPanel +
-    '</div><div class="dashboard-focus">' + glance + checkIns + briefing + sleep + assistantCard + '</div></div>';
+  return heading('Tagesbrief', button('Zu Heute', 'view', 'Übersicht', 'left')) + externalStatus(connected) +
+    '<div class="dashboard-flow"><div class="dashboard-agenda">' + todayPanel + lunchNudge + upcomingPanel +
+    '</div><div class="dashboard-focus">' + glance + checkIns + briefing + sleep + '</div></div>';
 
 }
 

@@ -5,7 +5,7 @@ import { displayedAgenda, expandEvents } from '../src/connected-model.js';
 import { importHealthExport, preferredHealthDays } from '../src/health-data.js';
 import { readMailFile } from '../src/mail-file.js';
 import { connectionsView, healthView, mailboxView } from '../src/connected-views.js';
-import { calendarPage, dashboard } from '../src/views.js';
+import { calendarPage, dashboard, dailyDetails } from '../src/views.js';
 import { authorizationUrl, listCalendar, listMail, messageDetail } from '../supabase/functions/lifecase-connect/providers.js';
 
 const stepType = 'HKQuantityTypeIdentifierStepCount';
@@ -123,7 +123,7 @@ test('new views retain navigation and render remote text without markup', () => 
     mail: { provider: 'microsoft', query: '', rows: [{ id: 'id', subject: '<script>bad</script>' }] },
     metric: 'sleep', healthRange: '30', health: [] };
   const dateState = { month: '2026-11', selected: '', kind: '', source: '' };
-  assert.match(dashboard([], false, state), /Posteingang/);
+  assert.match(dashboard([], false, state), /Tagesplan/);
   assert.match(calendarPage([], dateState, state), /Outlook-Kalender/);
   assert.match(connectionsView(state), /test@example\.invalid/);
   assert.match(healthView(state), /Apple-Health-Export/);
@@ -131,10 +131,13 @@ test('new views retain navigation and render remote text without markup', () => 
   assert.doesNotMatch(mailboxView(state), /<script>/);
 });
 
-test('the personalised overview escapes names and exposes its quick actions', () => {
-  const ui = dashboard([], false, { events: [], calendarErrors: [] }, { name: 'A <b>', suggestions: 2 });
+test('Today presents only the agenda and pending proposals; extra detail belongs to the brief', () => {
+  const state = { events: [], calendarErrors: [] };
+  const ui = dashboard([], false, state, { name: 'A <b>', suggestions: 2 });
   assert.match(ui, /Hey, A &lt;b&gt;/);
-  assert.match(ui, /data-assistant/);
-  assert.match(ui, /data-scan-start="document"/);
-  assert.match(ui, /Terminvorschläge/);
+  assert.match(ui, /data-quick/);
+  assert.match(ui, /2 Terminvorschläge prüfen/);
+  assert.doesNotMatch(ui, /Schnellzugriff|Demnächst|KI-Tagesbrief|Im Blick|day-welcome/);
+  assert.doesNotMatch(dashboard([], false, state), /focus-review/);
+  assert.match(dailyDetails([], false, state), /Demnächst/);
 });

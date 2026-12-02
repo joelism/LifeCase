@@ -11,7 +11,7 @@ const select = 'id,provider,document_label,sender_label,subject,evidence,receive
 export function makeFollowups(ctx) {
   let rows = [], busy = false, error = '', fetched = 0, viewToken = 0;
   function reset() { rows = []; busy = false; error = ''; fetched = 0; viewToken++; }
-  function draw() { if (['Entscheidungen','Übersicht','Erinnerungen'].includes(ctx.view())) ctx.render(); }
+  function draw() { if (['Entscheidungen','Tagesbrief','Erinnerungen'].includes(ctx.view())) ctx.render(); }
   async function load(force = false) {
     if (busy || (!force && Date.now() - fetched < 60000)) return;
     const token = viewToken, epoch = ctx.epoch();

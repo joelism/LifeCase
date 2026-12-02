@@ -18,7 +18,7 @@ const weekdays = new Intl.DateTimeFormat('de-CH', { weekday: 'short', timeZone: 
 const calendarSymbols = { Schicht: 'clock', Pause: 'sun', Frist: 'flag', Wiedervorlage: 'flag', Aufgabe: 'tasks', Arztzeugnis: 'badge', Rezept: 'file', Erinnerung: 'bell' };
 const dateLabel = day => weekdays.format(new Date(day + 'T12:00:00Z'));
 
-export function renderWeek(plan, state, allRows, connected) {
+export function renderWeek(plan, state, allRows, connected, extraActions = '') {
   const current = today();
   const entry = (item, showDay = false) => {
     const row = item.row;
@@ -59,7 +59,7 @@ export function renderWeek(plan, state, allRows, connected) {
     '</button></section>';
   const status = (connected.calendarErrors ?? []).map(error => '<div class="banner" role="status">' + esc(error) + '</div>').join('') +
     (connected.calendarLoading ? '<p class="hint" role="status">Externe Kalender werden geladen …</p>' : '');
-  return heading('Meine Woche', button('Aufgabe erfassen', 'planner-new', '', 'plus', 'primary')) + range + strip +
+  return heading('Meine Woche', button('Aufgabe erfassen', 'planner-new', '', 'plus', 'primary') + extraActions) + range + strip +
     '<div class="week-filters actions">' + button('Ab heute', 'planner-reset', '', 'calendar') +
     (state.selected ? button('Alle Tage', 'planner-day', '', 'week') : '') + '</div>' + status + undo +
     '<div class="week-grid"><div class="week-days">' + (dayCards || '<div class="panel">' + empty('week', 'Keine Einträge für diese Woche') + '</div>') +
@@ -339,6 +339,6 @@ export function makePlanner(ctx) {
     handle().catch(error => ctx.notify(message(error)));
     return true;
   }
-  function view(rows, connected) { return renderWeek(weekPlan(rows, connected.events, state.start), state, rows, connected); }
+  function view(rows, connected, extraActions) { return renderWeek(weekPlan(rows, connected.events, state.start), state, rows, connected, extraActions); }
   return { state, reset, activate, click, view, openSaved };
 }

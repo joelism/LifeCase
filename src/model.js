@@ -25,7 +25,8 @@ const sectionsInArchive = ['Fälle', 'Chronik', 'Gesundheit', 'Arztzeugnisse', '
 export const sections = {
   'Meine Woche': { icon: 'week', description: 'Schichten, Termine und Aufgaben an einem Ort planen.' },
   'Vorbereitung': { icon: 'tasks', noun: 'Vorbereitung', description: 'Fragen, Checkliste und Unterlagen für einen Termin.' },
-  'Übersicht': { icon: 'grid', description: 'Offene Fälle, nächste Termine und aktuelle Fristen.' },
+  'Übersicht': { icon: 'grid', description: 'Der Plan für heute.' },
+  'Tagesbrief': { icon: 'sun', description: 'Rückfragen, nächste Termine und Planungshinweise auf einen Blick.' },
   'Fälle': {
     icon: 'folder', noun: 'Fall', create: 'Neuer Fall', empty: 'Noch keine Fälle',
     description: 'Dossiers zu Arbeit, Ausbildung, Wohnen und weiteren Themen.',

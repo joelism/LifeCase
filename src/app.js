@@ -24,7 +24,7 @@ import { calendarEntries, nameOf, recordSections, reminderDue, sectionOf, sectio
 import { lunchLabel, shiftWorkdays } from './workday.js';
 import { cleanDisplayName, profileName, profileUpdate } from './profile.js';
 import { button, empty, esc } from './ui.js';
-import { brand, calendarPage, checkInPanel, dashboard, exportCandidates, exportControls, exportKinds, exportList, heading, panel, recordRow, searchControls, searchResults, sectionPage, selectedCalendar, shell } from './views.js';
+import { brand, calendarPage, checkInPanel, dailyDetails, dashboard, exportCandidates, exportControls, exportKinds, exportList, heading, panel, recordRow, searchControls, searchResults, sectionPage, selectedCalendar, shell } from './views.js';
 
 const app = document.querySelector('#app');
 const notice = document.querySelector('#notice');
@@ -214,17 +214,20 @@ async function saveSleepMorning(answer, epoch) {
   render();
 }
 function mainView(sleep) {
-  if (state.view === 'Übersicht') {
+  if (state.view === 'Übersicht') return dashboard(state.rows, state.loading, connected.state, {
+    name: profileName(state.session?.user), suggestions: daily.state.suggestions.length,
+  });
+  if (state.view === 'Tagesbrief') {
     const suggestions = daily.state.suggestions.length;
     const ready = !state.loading && !connected.state.calendarLoading && lastSync > 0;
     const snapshot = ready ? briefingSnapshot(state.rows, connected.state.events, suggestions) : null;
-    if (snapshot) queueMicrotask(() => { if (state.verified && state.view === 'Übersicht') briefing.refresh(snapshot); });
-    return dashboard(state.rows, state.loading, connected.state, {
-      name: profileName(state.session?.user), suggestions, commitments: followups.summary(), briefing: snapshot ? briefing.view(snapshot) : '',
+    if (snapshot) queueMicrotask(() => { if (state.verified && state.view === 'Tagesbrief') briefing.refresh(snapshot); });
+    return dailyDetails(state.rows, state.loading, connected.state, {
+      suggestions, commitments: followups.summary(), briefing: snapshot ? briefing.view(snapshot) : '',
       sleep: sleep ? renderSleepPlan(sleep, connected.state.recentSleep) : '',
     });
   }
-  if (state.view === 'Meine Woche') return planner.view(state.rows, connected.state);
+  if (state.view === 'Meine Woche') return planner.view(state.rows, connected.state, button('Tagesbrief', 'view', 'Tagesbrief', 'sun'));
   if (state.view === 'Einkaufen') return shoppingPage(state.rows, daily.state);
   if (state.view === 'Scannen') return scanPage(state.rows);
   if (state.view === 'Google Drive') return drive.view();
@@ -281,7 +284,7 @@ function showCalendarDate(date, filter = '') {
   render();
 }
 function refreshRecentSleep() {
-  if (state.view === 'Übersicht' && isSleepPlanningTime() && sleepPreferences(state.session?.user).enabled) {
+  if (state.view === 'Tagesbrief' && isSleepPlanningTime() && sleepPreferences(state.session?.user).enabled) {
     connected.loadRecentSleep();
   }
 }
@@ -450,8 +453,13 @@ function handleFilter(event) {
   if (target.matches('[data-export-files]')) state.includeFiles = target.checked;
 }
 function quick() {
-  openDialog('Eintrag erfassen', '<div class="quick-grid">' + recordSections.map(section =>
-    button(sections[section].create, 'create', section, sections[section].icon)).join('') + '</div>');
+  const frequent = button('Termin', 'capture-kind', 'Termin', 'calendar') +
+    button('Aufgabe', 'capture-kind', 'Aufgabe', 'tasks') + button('Dokument scannen', 'scan-start', 'document', 'camera');
+  const other = recordSections.filter(section => section !== 'Kalender').map(section =>
+    button(sections[section].create, 'create', section, sections[section].icon)).join('');
+  openDialog('Eintrag erfassen', '<div class="quick-grid">' + frequent +
+    '</div><details class="capture-more"><summary>Weitere Einträge</summary><div class="quick-grid">' +
+    button('Andere Kalendereinträge', 'create', 'Kalender', 'calendar') + other + '</div></details>');
 }
 async function refreshPush() {
   const epoch = state.epoch;
@@ -558,12 +566,13 @@ document.addEventListener('click', async event => {
   if (decisions.click(action) || followups.click(action) || daily.click(action) || drive.handle(action) || planner.click(action) || connected.click(action)) return;
   if ('view' in action) go(action.view);
   else if ('metric' in action) go(...action.metric.split('|'));
-  else if ('reload' in action) { connected.activate(); if (['Übersicht', 'Kalender', 'Meine Woche'].includes(state.view)) connected.agenda(true); await sync(true); }
+  else if ('reload' in action) { connected.activate(); if (['Übersicht', 'Tagesbrief', 'Kalender', 'Meine Woche'].includes(state.view)) connected.agenda(true); await sync(true); }
   else if ('menu' in action) {
     state.menu = !state.menu;
     render();
     if (!state.menu) app.querySelector('.bottom-nav [data-menu]')?.focus();
   } else if ('quick' in action) quick();
+  else if ('captureKind' in action) editRecord('Kalender', null, ctx, { date: today(), kind: action.captureKind === 'Aufgabe' ? 'Aufgabe' : 'Termin' });
   else if ('sleepSettings' in action) openSleepSettings();
   else if ('assistantSleep' in action) assistant.open(false, action.assistantSleep);
   else if ('careCheckIn' in action) openAppointmentCheckIn(action.careCheckIn, ctx);

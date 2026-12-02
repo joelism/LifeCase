@@ -25,7 +25,7 @@ async function fixture(t,installed=false,agendaFixture=false) {
   if (installed) await context.addInitScript(()=>{Object.defineProperty(navigator,'standalone',{value:true});});
   let allowed=false,ready=false,logins=0,refreshes=0,patches=0,confirmScope;
   let row=structuredClone(baseRecord);
-  const writes=[],errors=[],calendarWrites=[],AI=[],scanWrites=[];
+  const writes=[],errors=[],calendarWrites=[],AI=[],briefingCalls=[],scanWrites=[];
   const day = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'}).format(new Date());
   const shift={...baseRecord,id:'30000000-0000-4000-8000-000000000001',section:'Kalender',
     fields:{ title:'Schicht Testfiliale', date:day, time:'10:30', endTime:'17:00', kind:'Schicht', status:'Offen' }};
@@ -88,7 +88,7 @@ async function fixture(t,installed=false,agendaFixture=false) {
         case 'status': return json(route,{accounts:{microsoft:{connected:true,available:true,email:account,accountRef:'account',mailDrafts:allowed}},callback:''});
         case 'calendar': return json(route,{events:agendaFixture?[{id:'outlook-appointment',provider:'microsoft',date:day,endDate:day,time:'09:00',endTime:'09:30',title:'Bestätigter Termin'}]:[]});
         case 'assistant-status': return json(route,{available:true});
-        case 'assistant-briefing': return json(route,{action:'briefing',text:'Dein Überblick.',help:''});
+        case 'assistant-briefing': briefingCalls.push(p); return json(route,{action:'briefing',text:'Dein Überblick.',help:''});
         case 'mail': return json(route,{rows:[],next:''});
         case 'assistant': {
           AI.push(p.messages);
@@ -118,7 +118,7 @@ async function fixture(t,installed=false,agendaFixture=false) {
     await page.getByRole('textbox',{name:'Deine Nachricht'}).fill(text);
     await page.getByRole('button',{name:'Nachricht senden'}).click();
   };
-  return {page,context,writes,errors,calendarWrites,AI,scanWrites,caseId,future,ask,get row(){return row;},get logins(){return logins;},get refreshes(){return refreshes;},get patches(){return patches;},
+  return {page,context,writes,errors,calendarWrites,AI,briefingCalls,scanWrites,caseId,future,ask,get row(){return row;},get logins(){return logins;},get refreshes(){return refreshes;},get patches(){return patches;},
     grant:()=>{assert.equal(ready,true);assert.equal(confirmScope.separateWindow,true);allowed=true;}};
 }
 test('shared iPhone-sized browser tab keeps its draft and login through provider consent',async t=>{
@@ -277,10 +277,27 @@ test('new layout gives iPhone-sized screens direct everyday actions and a keyboa
   const {page} = f;
   const mobile = page.getByRole('navigation', {name:'Mobile Navigation'});
   await page.getByText('Schicht Testfiliale', {exact:true}).waitFor();
-  await page.getByRole('heading', {name:'Im Blick', exact:true}).waitFor();
+  await page.getByRole('heading', {name:'Tagesplan', exact:true}).waitFor();
   assert.equal(await mobile.locator('[aria-current=page]').innerText(), 'Heute');
-  const actions = page.getByRole('navigation', {name:'Schnellzugriff'});
-  await actions.getByRole('button', {name:'Dokumente',exact:true}).click();
+  assert.equal(await page.locator('main section').count(), 1);
+  assert.equal(await page.locator('.focus-entry').count(), 2);
+  assert.equal(await page.locator('.focus-entry').first().getByText('09:00',{exact:true}).count(),1);
+  await page.getByRole('button',{name:'1 Terminvorschlag prüfen',exact:true}).waitFor();
+  assert.equal(f.briefingCalls.length,0);
+  await page.getByRole('button',{name:'Erfassen',exact:true}).click();
+  const quick = page.getByRole('dialog');
+  await quick.getByRole('button',{name:'Dokument scannen',exact:true}).waitFor();
+  assert.equal(await quick.locator('details').evaluate(x=>x.open),false);
+  await quick.getByRole('button',{name:'Aufgabe',exact:true}).click();
+  assert.equal(await quick.locator('select[name=kind]').inputValue(),'Aufgabe');
+  await quick.locator('[data-close]').first().click();
+  await mobile.getByRole('button',{name:'Woche',exact:true}).click();
+  await page.getByRole('button',{name:'Tagesbrief',exact:true}).click();
+  await page.getByRole('heading',{name:'Tagesbrief',exact:true,level:1}).waitFor();
+  await page.getByText('Dein Überblick.',{exact:true}).waitFor();
+  assert.ok(f.briefingCalls.length >= 1);
+  await mobile.getByRole('button',{name:'Mehr',exact:true}).click();
+  await page.getByRole('navigation',{name:'Hauptnavigation'}).getByRole('button',{name:'Dokumente',exact:true}).click();
   await page.getByRole('heading', {name:'Dokumente',exact:true}).waitFor();
   await page.getByRole('button', {name:'Google Drive',exact:true}).click();
   await page.getByRole('heading', {name:'Google Drive',exact:true,level:1}).waitFor();
@@ -317,6 +334,6 @@ test('captures the finished light and dark interface with synthetic records', {s
   await page.emulateMedia({colorScheme:'dark',reducedMotion:'reduce'});
   await page.locator('html[data-theme=dark]').waitFor();
   await page.screenshot({path:process.env.LIFECASE_QA_DIR+'/lifecase-desktop-dark.png',animations:'disabled'});
-  const action = page.locator('.dash-shortcut').first();
+  const action = page.locator('.focus-agenda');
   assert.equal(await action.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(18, 29, 49)');
 });

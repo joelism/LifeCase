@@ -66,7 +66,7 @@ export function makeConnections(ctx) {
         state.statusLoading = false;
         update(['Verbindungen', 'Posteingang', 'Terminprüfung', 'Google Drive']);
         if (ctx.view() === 'Posteingang') ensureMail();
-        if (['Übersicht', 'Kalender', 'Meine Woche', 'Entscheidungen'].includes(ctx.view())) agenda();
+        if (['Übersicht', 'Tagesbrief', 'Kalender', 'Meine Woche', 'Entscheidungen'].includes(ctx.view())) agenda();
       }
     }
   }
@@ -117,7 +117,7 @@ export function makeConnections(ctx) {
     const first = month + '-01';
     const [year, monthNumber] = month.split('-').map(Number);
     const next = new Date(Date.UTC(year, monthNumber, 1)).toISOString().slice(0, 10);
-    const dashboard = ctx.view() === 'Übersicht';
+    const dashboard = ['Übersicht','Tagesbrief'].includes(ctx.view());
     const weekly = ctx.view() === 'Meine Woche';
     const decisions = ctx.view() === 'Entscheidungen';
     const from = weekly ? shiftDate(ctx.weekStart(), -1) : dashboard ? today() : decisions ? shiftDate(today(),-1) : shiftDate(first, -6);
@@ -131,7 +131,7 @@ export function makeConnections(ctx) {
     state.calendarErrors = [];
     state.calendarLoading = wanted.length > 0;
     state.eventsLoaded = !wanted.length;
-    update(['Übersicht', 'Kalender', 'Meine Woche', 'Entscheidungen']);
+    update(['Übersicht', 'Tagesbrief', 'Kalender', 'Meine Woche', 'Entscheidungen']);
     if (!wanted.length) return true;
     const responses = await Promise.allSettled(wanted.map(provider => connection('calendar', { provider, from, through })));
     if (serial !== calendarSerial) return;
@@ -144,7 +144,7 @@ export function makeConnections(ctx) {
     }
     state.calendarLoading = false;
     state.eventsLoaded = true;
-    update(['Übersicht', 'Kalender', 'Meine Woche', 'Entscheidungen']);
+    update(['Übersicht', 'Tagesbrief', 'Kalender', 'Meine Woche', 'Entscheidungen']);
     return !state.calendarErrors.length;
   }
   async function loadRecentSleep() {
@@ -155,7 +155,7 @@ export function makeConnections(ctx) {
       const rows = await healthRows(shiftDate(today(), -6), 'sleep');
       if (serial !== recentSleepSerial) return;
       state.recentSleep = rows;
-      update(['Übersicht']);
+      update(['Tagesbrief']);
     } catch { /* The suggested time can still be calculated from the calendar. */ }
   }
   async function loadHealth(force = false) {
@@ -184,10 +184,10 @@ export function makeConnections(ctx) {
   function activate() {
     const view = ctx.view();
     if (view === 'Gesundheitsdaten') return loadHealth(true);
-    if (!['Übersicht', 'Kalender', 'Meine Woche', 'Verbindungen', 'Posteingang', 'Terminprüfung', 'Google Drive'].includes(view)) return;
+    if (!['Übersicht', 'Tagesbrief', 'Kalender', 'Meine Woche', 'Verbindungen', 'Posteingang', 'Terminprüfung', 'Google Drive'].includes(view)) return;
     status();
     if (view === 'Posteingang') ensureMail();
-    if (['Übersicht','Kalender','Meine Woche'].includes(view)) agenda();
+    if (['Übersicht','Tagesbrief','Kalender','Meine Woche'].includes(view)) agenda();
   }
   function consumeReturn() {
     const url = new URL(location.href);
