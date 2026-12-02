@@ -1,0 +1,65 @@
+/* Structured inbox, connected accounts and health views. Scoped to their rendered controls. */
+.lc-page-intro,.lc-review-overview>p {color:var(--muted);margin-block:0 15px;max-width:65ch}
+.lc-review-overview{padding:16px 18px;border:1px solid var(--line);border-radius:16px;background:var(--soft);margin-block:14px 20px}
+.lc-review-counts{display:flex;flex-wrap:wrap;gap:8px}
+.lc-review-counts>span,.lc-list-count{display:inline-flex;align-items:center;gap:6px;font-size:.83rem;background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:5px 10px;color:var(--muted)}
+.lc-review-counts strong{color:var(--text);font-variant-numeric:tabular-nums}
+.lc-review-section,.lc-connected-section{display:grid;min-width:0;gap:12px;margin-block:22px}
+.lc-review-section>h2,.lc-connected-section>h2{font-size:clamp(17px,2.5vw,21px);display:flex;align-items:center;gap:8px}
+.lc-review-section .decision-list{margin:0}
+.lc-review-card{display:grid;min-width:0;gap:12px}
+.lc-review-head,.lc-service-head{display:flex;justify-content:space-between;align-items:start;gap:12px;min-width:0;width:100%}
+.lc-review-head>div,.lc-service-head>div{min-width:0}
+.lc-review-head h3,.lc-service-head h2{margin:3px 0 0;overflow-wrap:anywhere}
+.lc-eyebrow,.lc-mail-sender,.lc-followup-meta>span,.lc-connection-address>span,.lc-health-count>span{color:var(--muted);font-size:.83rem}
+.lc-eyebrow{font-weight:640;letter-spacing:.025em}
+.lc-review-status{
+  background:var(--blue-bg);color:var(--accent);border-radius:999px;padding:5px 9px;
+  font-size:.77rem;font-weight:700;line-height:1.25;flex:none;max-width:45%;overflow-wrap:anywhere;
+}
+.lc-review-status[data-tone="positive"]{color:var(--positive);background:var(--positive-bg)}
+.lc-review-status[data-tone="warning"]{color:var(--amber);background:var(--amber-bg)}
+.lc-card-actions{gap:8px;flex-wrap:wrap;margin-top:3px}
+.lc-source-expand{min-width:0;width:100%;border:1px solid var(--line);border-radius:10px;padding:9px 11px;background:var(--soft)}
+.lc-source-expand>summary{font-weight:650;color:var(--accent);cursor:pointer}
+.lc-source-expand[open]>summary{margin-bottom:8px}
+.lc-source-expand blockquote{margin:0}
+.lc-followups{display:grid;gap:12px}
+.lc-followup-meta,.lc-connection-address{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+.lc-followup-arrival{display:grid;gap:3px;background:var(--blue-bg);padding:9px 11px;border-radius:10px;color:var(--muted)}
+.lc-followup-arrival>strong{color:var(--accent)}
+.lc-service-grid{margin-top:0;grid-template-columns:repeat(2,minmax(0,1fr))}
+.lc-service-card{width:100%;min-width:0;gap:14px}
+.lc-service-card .provider-heading{align-items:start}
+.lc-service-card .provider-heading p{font-size:.83rem;margin-top:3px}
+.lc-service-card .lc-card-actions .button{justify-content:center}
+.lc-connection-address{width:100%;padding:9px 11px;background:var(--soft);border:1px solid var(--line);border-radius:10px}
+.lc-service-permissions{display:flex;gap:8px;flex-wrap:wrap}
+.lc-service-permissions>p{width:100%}
+.lc-mail-toolbar{display:grid;gap:10px;padding:14px}
+.lc-mail-toolbar .mailbox-sources{margin:0}
+.lc-mail-toolbar #mail-search{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px;margin:0}
+.lc-mail-list{display:grid;min-width:0}
+.lc-mail-row .row-info{display:grid;gap:3px;text-align:left}
+.lc-mail-row .row-title{white-space:normal;overflow-wrap:anywhere}
+.lc-mail-sender{font-weight:650;overflow-wrap:anywhere}
+.lc-health-content .health-toolbar,.lc-health-tabs{min-width:0;max-width:100%}
+.lc-health-tabs{display:flex;flex-wrap:wrap;gap:6px}
+.lc-health-summary{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(105px,1fr);gap:8px;min-width:0}
+.lc-health-summary .health-reading,.lc-health-count{padding:12px 14px;border-radius:14px;background:var(--soft);border:1px solid var(--line)}
+.lc-health-count{display:grid;align-content:center;gap:3px}
+.lc-health-count>strong{font-size:clamp(19px,3vw,27px);font-variant-numeric:tabular-nums}
+.lc-health-summary .health-reading span{overflow-wrap:anywhere}
+@media(max-width:620px){
+  .lc-service-grid{grid-template-columns:minmax(0,1fr)}
+  .lc-service-card{padding:14px}
+  .lc-mail-toolbar #mail-search>.input-wrap{grid-column:1 / -1}
+  .lc-mail-toolbar #mail-search>button{justify-self:start}
+  .lc-health-content .health-toolbar>.input-wrap{width:min(100%,145px)}
+  .lc-review-overview{padding:12px}
+}
+@media(max-width:360px){
+  .lc-review-head,.lc-service-head{gap:8px}
+  .lc-health-summary{grid-template-columns:minmax(0,1fr)}
+  .lc-card-actions>.button{max-width:100%;white-space:normal}
+}

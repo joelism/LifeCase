@@ -9,7 +9,7 @@ import { icon } from './icons.js';
 import { CH_ZONE, isActive, nameOf, sectionOf, shiftDate, showDate, today, value } from './model.js';
 import { followUpDefaults, isOpenTask, isPlanningTask, preparationContext, preparationForRow, preparationSource, weekPlan } from './planning.js';
 import { button, empty, esc, jump, options, tag } from './ui.js';
-import { heading, panel } from './views.js';
+import { heading } from './views.js';
 
 const listOf = row => Array.isArray(row?.fields?.items) ? row.fields.items : [];
 const itemName = entry => entry.external?.title ?? calendarRecordTitle(entry.row);
@@ -18,58 +18,101 @@ const weekdays = new Intl.DateTimeFormat('de-CH', { weekday: 'short', timeZone: 
 const calendarSymbols = { Schicht: 'clock', Pause: 'sun', Frist: 'flag', Wiedervorlage: 'flag', Aufgabe: 'tasks', Arztzeugnis: 'badge', Rezept: 'file', Erinnerung: 'bell' };
 const dateLabel = day => weekdays.format(new Date(day + 'T12:00:00Z'));
 
-export function renderWeek(plan, state, allRows, connected, extraActions = '') {
+const shortDate = new Intl.DateTimeFormat('de-CH',{day:'numeric',month:'short',timeZone:CH_ZONE});
+const headingDate = date => shortDate.format(new Date(date + 'T12:00:00Z'));
+const workCategories = new Set(['Arbeit','Ausbildung']);
+const laneLabels = { work:'Arbeit', appointments:'Termine', tasks:'Aufgaben' };
+function weekLane(item, dossiers) {
+  if (['Aufgabe','Frist','Wiedervorlage','Erinnerung','Arztzeugnis','Rezept'].includes(item.kind)) return 'tasks';
+  if (item.kind === 'Schicht' || item.kind === 'Pause' ||
+      item.row?.fields?.caseIds?.some?.(id=>workCategories.has(dossiers.get(id)))) return 'work';
+  return 'appointments';
+}
+export function renderWeek(plan, state, allRows, connected) {
   const current = today();
+  const dossiers = new Map(allRows.filter(row=>isActive(row)&&sectionOf(row)==='Fälle').map(row=>[row.id,value(row,'category')]));
+  const lane = item=>weekLane(item,dossiers);
+  const filter = state.filter || 'all';
+  const rangeText = headingDate(plan.start) + ' – ' + headingDate(plan.end) +
+    (plan.start.slice(0,4) === plan.end.slice(0,4) ? ' ' + plan.end.slice(0,4) : ' ' + plan.start.slice(0,4) + '/' + plan.end.slice(0,4));
+  const include = item=>filter==='all'||lane(item)===filter;
   const entry = (item, showDay = false) => {
     const row = item.row;
+    const type = lane(item);
     const result = item.shifts ? null : preparationSource(item);
     const prep = result && allRows.find(item => sectionOf(item) === 'Vorbereitung' && isActive(item) && value(item, 'subjectKey') === result.key);
     const action = item.shifts ? 'workday' : row ? 'open' : 'external-open';
     const key = row ? row.id : eventKey(item.external);
     const isTask = row && isOpenTask(row);
-    const info = [showDay ? showDate(item.date) : '', [item.time, item.endTime].filter(Boolean).join('–'),
-      item.external ? providers[item.external.provider]?.calendar : item.kind].filter(Boolean).join(' · ');
-    const check = isTask ? '<button type="button" class="plan-check" data-planner-done="' + esc(row.id) + '" aria-label="' +
+    const timeline = item.time ? [item.time,item.endTime].filter(Boolean).join('–') : '';
+    const kind = item.external ? providers[item.external.provider]?.calendar || 'Kalender' : item.kind;
+    const info = [showDay && item.date ? showDate(item.date) : '', timeline, kind].filter(Boolean).join(' · ');
+    const check = isTask ? '<button type="button" class="planner-check" data-planner-done="' + esc(row.id) + '" aria-label="' +
       esc(nameOf(row) + ' erledigen') + '">' + icon('check', 16) + '</button>' :
-      '<span class="tile-icon ' + (item.kind === 'Frist' ? 'amber' : '') + '">' + icon(calendarSymbols[item.kind] || 'calendar', 17) + '</span>';
+      '<span class="planner-entry-icon" aria-hidden="true">' + icon(calendarSymbols[item.kind] || 'calendar', 17) + '</span>';
     const prepareLabel = prep ? (value(prep, 'status') === 'Bereit' ? 'Vorbereitet' : 'Vorbereitung') : 'Vorbereiten';
-    return '<div class="week-entry">' + check + '<button type="button" class="week-entry-main" data-' + action + '="' + esc(key) +
-      '"><strong>' + esc(itemName(item)) + '</strong><small>' + esc(info) + '</small>' + (item.lunch ? '<span class="workday-break">' + icon('sun', 14) + esc(lunchLabel(item.lunch)) + '</span>' : '') + '</button><div class="week-entry-actions">' +
+    return '<article class="planner-entry" data-week-lane="' + type + '">' + check +
+      '<button type="button" class="planner-entry-main" data-' + action + '="' + esc(key) +
+      '"><strong>' + esc(itemName(item)) + '</strong><small>' + esc(info) + '</small>' +
+      (item.lunch ? '<span class="workday-break">' + icon('sun', 14) + esc(lunchLabel(item.lunch)) + '</span>' : '') + '</button>' +
+      '<div class="planner-entry-actions">' +
       (item.spacing ? tag(item.spacing, item.spacing === 'Knapp' ? 'amber' : 'rose') : '') +
-      (result ? button(prepareLabel, row ? 'planner-prepare' : 'planner-external', key, value(prep || { fields: {} }, 'status') === 'Bereit' ? 'check' : 'tasks') : '') + '</div></div>';
+      (result ? button(prepareLabel, row ? 'planner-prepare' : 'planner-external', key, value(prep || { fields: {} }, 'status') === 'Bereit' ? 'check' : 'tasks') : '') +
+      '</div></article>';
   };
-  const strip = '<nav class="week-strip" aria-label="Tage im Wochenblick">' + plan.days.map(day =>
-    '<button type="button" data-planner-day="' + day.date + '" aria-label="' + esc(showDate(day.date) + ', ' + day.entries.length + ' Einträge') +
-    '"' + (day.date === current ? ' aria-current="date"' : '') + ' aria-pressed="' + (state.selected === day.date) + '"><span>' +
-    esc(dateLabel(day.date)) + '</span><strong>' + Number(day.date.slice(-2)) + '</strong><small>' +
-    (day.entries.length || '·') + '</small></button>').join('') + '</nav>';
-  const days = state.selected ? plan.days.filter(day => day.date === state.selected) : plan.days.filter(day => day.entries.length);
-  const dayCards = days.map(day => panel(day.date === current ? 'Heute' : dateLabel(day.date) + ' · ' + showDate(day.date),
-    day.entries.length ? day.entries.map(item => entry(item)).join('') : empty('calendar', 'Keine Einträge an diesem Tag'),
-    jump('Zum Kalender', 'planner-calendar', day.date, 'calendar'))).join('');
-  const late = plan.late.length ? panel('Überfällig', plan.late.map(item => entry(item, true)).join('')) : '';
-  const inbox = panel('Aufgaben ohne Datum', plan.inbox.length ? plan.inbox.map(row => entry({ row, kind: 'Aufgabe' })).join('') :
-    empty('tasks', 'Keine Aufgaben ohne Datum'));
+  const strip = '<nav class="planner-strip" aria-label="Tage im Wochenblick">' + plan.days.map(day => {
+    const visible = day.entries.filter(include);
+    const kinds = [...new Set(visible.map(lane))];
+    return '<button type="button" data-planner-day="' + day.date + '" aria-label="' + esc(showDate(day.date) + ', ' + visible.length + ' Einträge') +
+      '"' + (day.date === current ? ' aria-current="date"' : '') + ' aria-pressed="' + (state.selected === day.date) + '"><span>' +
+      esc(dateLabel(day.date)) + '</span><strong>' + Number(day.date.slice(-2)) + '</strong><span class="planner-date-marks" aria-hidden="true">' +
+      kinds.map(type=>'<i data-week-lane="' + type + '"></i>').join('') + '</span></button>';
+  }).join('') + '</nav>';
+  const chosen = state.selected ? plan.days.filter(day=>day.date===state.selected) : plan.days.filter(day=>day.entries.some(include));
+  const dayCards = chosen.map(day => {
+    const entries = day.entries.filter(include);
+    return '<section class="planner-day"><div class="planner-day-heading"><div><h2>' +
+      esc(day.date === current ? 'Heute' : dateLabel(day.date) + ', ' + headingDate(day.date)) +
+      '</h2>' + (day.date === current ? '<span>' + esc(headingDate(day.date)) + '</span>' : '') + '</div>' +
+      jump('Kalender', 'planner-calendar', day.date, 'calendar') + '</div>' +
+      (entries.length ? entries.map(item => entry(item)).join('') : empty('calendar', 'Keine passenden Einträge an diesem Tag')) + '</section>';
+  }).join('');
+  const inboxEntries = plan.inbox.map(row=>({row,kind:'Aufgabe'}));
+  const priorityPanel = (title, items, iconName, urgent = false) => !items.length ? '' :
+    '<section class="planner-priority' + (urgent ? ' is-overdue' : '') + '"><h2>' + icon(iconName,18) +
+    esc(title) + '</h2>' + items.map(item=>entry(item,urgent)).join('') + '</section>';
+  const priority = filter==='work'||filter==='appointments' ? '' :
+    priorityPanel('Überfällig',plan.late,'flag',true) + priorityPanel('Aufgaben ohne Datum',inboxEntries,'tasks');
   const undo = state.completed ? '<div class="week-undo" role="status"><span>Erledigt · ' + esc(nameOf(state.completed)) + '</span>' +
     button('Rückgängig', 'planner-undo', state.completed.id, 'refresh') + '</div>' : '';
-  const range = '<section class="panel week-controls"><button class="icon-btn" data-planner-step="-7" type="button" aria-label="Vorherige sieben Tage">' +
-    icon('left') + '</button><div><strong>' + esc(showDate(plan.start) + ' – ' + showDate(plan.end)) + '</strong><span>' +
-    esc(plan.appointments + ' Termine · ' + plan.shiftCount + ' Schichten · ' + plan.taskCount + ' Aufgaben und Fristen') +
-    '</span></div><button class="icon-btn" data-planner-step="7" type="button" aria-label="Nächste sieben Tage">' + icon('right') +
-    '</button></section>';
+  const filters = [['all','Alles'],...Object.entries(laneLabels)].map(([key,label])=>
+    '<button type="button" data-planner-filter="' + key + '" aria-pressed="' + (key === filter) + '">' +
+    (key==='all' ? '' : '<i class="planner-lane-dot" data-week-lane="' + key + '" aria-hidden="true"></i>') + esc(label) + '</button>').join('');
   const status = (connected.calendarErrors ?? []).map(error => '<div class="banner" role="status">' + esc(error) + '</div>').join('') +
     (connected.calendarLoading ? '<p class="hint" role="status">Externe Kalender werden geladen …</p>' : '');
-  return heading('Meine Woche', button('Aufgabe erfassen', 'planner-new', '', 'plus', 'primary') + extraActions) + range + strip +
-    '<div class="week-filters actions">' + button('Ab heute', 'planner-reset', '', 'calendar') +
-    (state.selected ? button('Alle Tage', 'planner-day', '', 'week') : '') + '</div>' + status + undo +
-    '<div class="week-grid"><div class="week-days">' + (dayCards || '<div class="panel">' + empty('week', 'Keine Einträge für diese Woche') + '</div>') +
-    '</div><aside class="week-focus" aria-label="Offene Aufgaben">' + late + inbox + '</aside></div>';
+  return '<div class="planner-page">' + heading('Meine Woche', button('Aufgabe erfassen', 'planner-new', '', 'plus', 'primary')) +
+    '<section class="planner-overview" aria-label="Wochenübersicht"><div class="planner-week-top"><button class="icon-btn" data-planner-step="-7" type="button" aria-label="Vorherige sieben Tage">' +
+    icon('left') + '</button><div><small>7-Tage-Übersicht</small><strong>' + esc(rangeText) +
+    '</strong></div><button class="icon-btn" data-planner-step="7" type="button" aria-label="Nächste sieben Tage">' + icon('right') +
+    '</button></div>' + strip + '<p class="planner-week-summary">' +
+    esc(plan.appointments + (plan.appointments === 1 ? ' Termin' : ' Termine') + ' · ' +
+      plan.shiftCount + (plan.shiftCount === 1 ? ' Schicht' : ' Schichten') + ' · ' +
+      plan.taskCount + (plan.taskCount === 1 ? ' Aufgabe oder Frist' : ' Aufgaben und Fristen')) +
+    '</p><div class="planner-shortcuts">' +
+    button('Ab heute', 'planner-reset', '', 'left') + button('Monatskalender', 'planner-calendar', state.selected || plan.start, 'calendar') +
+    button('Tagesbrief', 'view', 'Tagesbrief', 'sun') + '</div></section>' + status + undo +
+    '<div class="planner-filters" aria-label="Einträge filtern">' + filters +
+    (state.selected ? '<button class="planner-all-days" type="button" data-planner-day="">Alle Tage</button>' : '') + '</div>' +
+    '<div class="planner-layout' + (priority ? ' has-priority' : '') + '">' +
+    '<div class="planner-agenda" aria-label="Agenda">' + (dayCards || '<section class="planner-day">' +
+      empty('week', 'Keine passenden Einträge in diesen sieben Tagen') + '</section>') +
+    '</div>' + (priority ? '<aside class="planner-priorities" aria-label="Aufgaben im Blick">' + priority + '</aside>' : '') + '</div></div>';
 }
 
 export function makePlanner(ctx) {
-  const state = { start: today(), selected: '', completed: null, custom: false };
+  const state = { start: today(), selected: '', filter: 'all', completed: null, custom: false };
   const saving = new Set();
-  function reset() { state.start = today(); state.selected = ''; state.completed = null; state.custom = false; saving.clear(); }
+  function reset() { state.start = today(); state.selected = ''; state.filter = 'all'; state.completed = null; state.custom = false; saving.clear(); }
 
   async function openMeeting(source, caseId) {
     if (!validMeetingDate(source?.date) || source.date > today()) return;
@@ -308,9 +351,17 @@ export function makePlanner(ctx) {
         ctx.render();
         ctx.refreshCalendar();
       } else if ('plannerDay' in data) {
+        if (data.plannerDay && !validMeetingDate(data.plannerDay)) return;
         state.selected = data.plannerDay === state.selected ? '' : data.plannerDay;
         ctx.render();
-        document.querySelector('[data-planner-day="' + state.selected + '"]')?.focus();
+        const focusDay = state.selected || data.plannerDay || state.start;
+        document.querySelector('[data-planner-day="' + focusDay + '"]')?.focus();
+      } else if ('plannerFilter' in data) {
+        const filter = data.plannerFilter;
+        if (filter !== 'all' && !Object.hasOwn(laneLabels,filter)) return;
+        state.filter = filter;
+        ctx.render();
+        document.querySelector('[data-planner-filter="' + filter + '"]')?.focus();
       } else if ('plannerCalendar' in data) ctx.showCalendarDate(data.plannerCalendar);
       else if ('plannerNew' in data) editRecord('Kalender', null, ctx, { kind: 'Aufgabe', date: state.selected || '' });
       else if ('plannerFollowup' in data) {
@@ -339,6 +390,6 @@ export function makePlanner(ctx) {
     handle().catch(error => ctx.notify(message(error)));
     return true;
   }
-  function view(rows, connected, extraActions) { return renderWeek(weekPlan(rows, connected.events, state.start), state, rows, connected, extraActions); }
+  function view(rows, connected) { return renderWeek(weekPlan(rows, connected.events, state.start), state, rows, connected); }
   return { state, reset, activate, click, view, openSaved };
 }

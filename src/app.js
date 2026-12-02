@@ -1,3 +1,4 @@
+import { homeTomorrowInsight } from './home-insights.js';
 import { makeDecisionInbox } from './decision-inbox.js';
 import { makeFollowups } from './followups.js';
 import { providerReturnPage } from './provider-grant.js';
@@ -20,7 +21,7 @@ import { db, downloadBlob, files, get, message, records, userError } from './bac
 import { calendarFile } from './calendar-file.js';
 import { bindRecordActions, closeDialog, editRecord, errorAt, openDialog, openRecord } from './editor.js';
 import { icon } from './icons.js';
-import { calendarEntries, nameOf, recordSections, reminderDue, sectionOf, sections, showDate, today, value } from './model.js';
+import { calendarEntries, nameOf, recordSections, reminderDue, sectionOf, sections, shiftDate, showDate, today, value } from './model.js';
 import { lunchLabel, shiftWorkdays } from './workday.js';
 import { cleanDisplayName, profileName, profileUpdate } from './profile.js';
 import { button, empty, esc } from './ui.js';
@@ -179,15 +180,20 @@ function settings() {
     '<input name="displayName" type="text" autocomplete="given-name" maxlength="48" placeholder="Dein Vorname oder Spitzname" value="' +
     esc(name) + '"></label><button type="submit" class="button primary">' + icon('check', 17) + 'Speichern</button>' +
     '<p class="form-error wide" role="alert" hidden></p></form>';
-  return heading('Einstellungen') + panel('Persönliches Profil', profile) + panel('Verbindungen', '<div class="panel-body settings-content"><p>Verwalte Outlook, Gmail, Kalender und Apple Health.</p><div class="actions">' + button('Verbindungen öffnen', 'view', 'Verbindungen', 'link') + '</div></div>') +
-    panel('Darstellung', '<div class="panel-body settings-content"><div class="theme-choices">' +
-      themes.map(([id, label, symbol]) => '<button class="button" type="button" data-theme-choice="' + id + '" aria-pressed="' + (state.theme === id) + '">' + icon(symbol, 17) + esc(label) + '</button>').join('') + '</div></div>') +
-    panel('Konto und Datenschutz', '<div class="panel-body settings-content">' + publicEmail() +
-      '<p>Der zweite Faktor ist aktiv. LifeCase speichert Einträge in deinem Konto und hält Originaldateien im privaten Speicher.</p><div class="actions">' +
-      button('Synchronisieren', 'reload', '', 'refresh') + button('Abmelden', 'signout', '', 'logout', 'danger') + '</div></div>') +
-    panel('App auf diesem Gerät', '<div class="panel-body settings-content">' + (isStandalone() ?
-      '<p>LifeCase ist auf diesem Gerät als Web-App geöffnet.</p>' :
-      '<div class="actions">' + button('LifeCase installieren', 'install', '', 'download', 'primary') + '</div>') + '</div>');
+  const appearance = panel('Darstellung', '<div class="panel-body settings-content"><p>Wähle, wie LifeCase auf diesem Gerät aussieht.</p><div class="theme-choices">' +
+    themes.map(([id, label, symbol]) => '<button class="button" type="button" data-theme-choice="' + id + '" aria-pressed="' + (state.theme === id) + '">' + icon(symbol, 17) + esc(label) + '</button>').join('') + '</div></div>');
+  const data = panel('Verbundene Dienste', '<div class="panel-body settings-content"><p>Outlook, Gmail, Kalender, Apple Health und Google Drive verwalten.</p><div class="actions">' +
+    button('Verbindungen öffnen', 'view', 'Verbindungen', 'link') + button('Google Drive', 'view', 'Google Drive', 'folder') + '</div></div>');
+  const account = panel('Konto und Datenschutz', '<div class="panel-body settings-content">' + publicEmail() +
+    '<p>Zweiter Faktor aktiv. Deine Originaldateien liegen im privaten Speicher.</p><div class="actions">' +
+    button('Synchronisieren', 'reload', '', 'refresh') + button('Abmelden', 'signout', '', 'logout', 'danger') + '</div></div>');
+  const device = panel('Dieses Gerät', '<div class="panel-body settings-content">' + (isStandalone() ?
+    '<p>LifeCase ist auf diesem Gerät als Web-App geöffnet.</p>' : '<div class="actions">' +
+    button('LifeCase installieren', 'install', '', 'download', 'primary') + '</div>') + '</div>');
+  return heading('Einstellungen') + '<div class="settings-layout"><div class="settings-stack">' +
+    panel('Persönliches Profil', profile) + appearance + panel('Schlafplan', '<div class="panel-body settings-content"><p>Schlafziel und bevorzugte Zeiten für den Hinweis am Abend.</p><div class="actions">' +
+    button('Schlafplan einstellen', 'sleep-settings', '', 'moon') + '</div></div>') + '</div><div class="settings-stack">' + data + account + device + '</div></div>';
+
 }
 function sleepCheckIn(now = new Date()) {
   if (!state.verified || !isSleepPlanningTime(now)) return null;
@@ -199,8 +205,13 @@ function sleepCheckIn(now = new Date()) {
   const hasExternalCalendar = Object.keys(providers).some(key => accounts?.[key]?.connected);
   const calendarIncomplete = !lastSync || Boolean(state.error) || !accounts ||
     (hasExternalCalendar && (!eventsLoaded || calendarLoading || calendarErrors.length > 0 || from > morning || through < morning));
-  const plan = planSleep(displayedAgenda(state.rows, events), settings, now, sleepMorning(state.session?.user, now));
-  return { plan, settings, now, calendarIncomplete };
+  const agenda = displayedAgenda(state.rows, events);
+  const plan = planSleep(agenda, settings, now, sleepMorning(state.session?.user, now));
+  // Never save or present an inferred wake time as if it were already confirmed.
+  const candidate = plan.status === 'question' && !calendarIncomplete && plan.first?.kind === 'Schicht' && plan.suggestedWake ?
+    planSleep(agenda, settings, now, { date: morning, wake: plan.suggestedWake }) : null;
+  const suggestion = candidate?.plannedMinutes && !candidate.conflict && candidate.minutesLeft === null ? candidate : null;
+  return { plan, settings, now, calendarIncomplete, suggestion };
 }
 async function saveSleepMorning(answer, epoch) {
   if (!state.verified || epoch !== state.epoch) return;
@@ -216,6 +227,8 @@ async function saveSleepMorning(answer, epoch) {
 function mainView(sleep) {
   if (state.view === 'Übersicht') return dashboard(state.rows, state.loading, connected.state, {
     name: profileName(state.session?.user), suggestions: daily.state.suggestions.length,
+    tomorrow: homeTomorrowInsight(state.rows, { calendarIncomplete: !lastSync || Boolean(state.error) }),
+    sleep: sleep ? renderSleepPlan(sleep, connected.state.recentSleep, { compact: true }) : '',
   });
   if (state.view === 'Tagesbrief') {
     const suggestions = daily.state.suggestions.length;
@@ -227,7 +240,7 @@ function mainView(sleep) {
       sleep: sleep ? renderSleepPlan(sleep, connected.state.recentSleep) : '',
     });
   }
-  if (state.view === 'Meine Woche') return planner.view(state.rows, connected.state, button('Tagesbrief', 'view', 'Tagesbrief', 'sun'));
+  if (state.view === 'Meine Woche') return planner.view(state.rows, connected.state);
   if (state.view === 'Einkaufen') return shoppingPage(state.rows, daily.state);
   if (state.view === 'Scannen') return scanPage(state.rows);
   if (state.view === 'Google Drive') return drive.view();
@@ -284,7 +297,7 @@ function showCalendarDate(date, filter = '') {
   render();
 }
 function refreshRecentSleep() {
-  if (state.view === 'Tagesbrief' && isSleepPlanningTime() && sleepPreferences(state.session?.user).enabled) {
+  if (['Übersicht', 'Tagesbrief'].includes(state.view) && isSleepPlanningTime() && sleepPreferences(state.session?.user).enabled) {
     connected.loadRecentSleep();
   }
 }
@@ -566,6 +579,11 @@ document.addEventListener('click', async event => {
   if (decisions.click(action) || followups.click(action) || daily.click(action) || drive.handle(action) || planner.click(action) || connected.click(action)) return;
   if ('view' in action) go(action.view);
   else if ('metric' in action) go(...action.metric.split('|'));
+  else if ('sectionScope' in action) {
+    state.sectionFilter = action.sectionScope;
+    render();
+    app.querySelector('[data-section-scope][aria-pressed="true"]')?.focus({ preventScroll: true });
+  }
   else if ('reload' in action) { connected.activate(); if (['Übersicht', 'Tagesbrief', 'Kalender', 'Meine Woche'].includes(state.view)) connected.agenda(true); await sync(true); }
   else if ('menu' in action) {
     state.menu = !state.menu;
@@ -596,6 +614,7 @@ document.addEventListener('click', async event => {
   else if ('create' in action) editRecord(action.create, null, ctx,
     action.create === 'Kalender' && state.calendar.selected ? { date: state.calendar.selected } : {});
   else if ('calendarToday' in action) showCalendarDate(today());
+  else if ('calendarTomorrow' in action) showCalendarDate(shiftDate(today(), 1));
   else if ('calendarArchive' in action) go('Kalender', 'archiv');
   else if ('day' in action) {
     state.calendar.selected = action.day;

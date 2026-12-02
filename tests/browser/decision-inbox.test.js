@@ -92,6 +92,7 @@ async function fixture(t, external=false) {
 test('decision inbox keeps original appointment and shift visible; explicit save updates one existing event',async t=>{
   const {page,target,writes}=await fixture(t);
   const entry=page.locator('.decision-card').filter({hasText:'Standortgespräch'});
+  await entry.getByText('Textstelle aus der E-Mail',{exact:true}).click();
   await entry.getByText('Neu beginnen wir um 15.00 Uhr.').waitFor();
   await entry.getByText('Mögliche Überschneidung').waitFor();
   assert.match(await entry.innerText(),/18:00/);

@@ -11,19 +11,22 @@ export function sleepCalendarNote(plan) {
   return plan.first ? (plan.first.kind === 'Schicht' ? 'Schichtbeginn' : 'Erster Kalendereintrag') + ' um ' + plan.first.time + ' Uhr.' : '';
 }
 
-export function renderSleepPlan({ plan, settings, now, calendarIncomplete }, sleepRows) {
+export function renderSleepPlan({ plan, settings, now, calendarIncomplete, suggestion }, sleepRows, { compact = false } = {}) {
   if (plan.alreadyArose) return '';
   const scheduled = plan.status === 'scheduled';
   const question = plan.status === 'question';
   let label = 'Wann möchtest du aufstehen?';
   if (plan.status === 'flexible') label = 'Keine feste Aufstehzeit';
   if (scheduled) label = 'Schlafenszeit ' + plan.bedTime + ' Uhr';
-  if (scheduled && plan.minutesLeft !== null) label = 'Bis zum Aufstehen bleiben ' + sleepDuration(plan.minutesLeft);
+  if (scheduled && !compact && plan.minutesLeft !== null) label = 'Bis zum Aufstehen bleiben ' + sleepDuration(plan.minutesLeft);
+  if (question && compact && suggestion) label = 'Vorschlag: ' + suggestion.bedTime + ' Uhr schlafen';
   if (plan.conflict) label = 'Ein Termin liegt im Schlaffenster';
   if (scheduled && !plan.plannedMinutes) label = 'Kein Schlafzeitfenster vor dem Aufstehen';
   const date = showDate(plan.morning);
-  const details = scheduled ? date + ' um ' + plan.wakeTime + ' Uhr · Schlafziel ' + sleepDuration(settings.goal) + '.' :
-    date + ' · Dein Schlafzeitfenster ist ' + settings.earliestBed + '–' + settings.latestBed + ' Uhr.';
+  const details = compact && suggestion ? 'Wenn du um ' + suggestion.wakeTime + ' Uhr aufstehst. Noch nicht bestätigt.' :
+    compact && scheduled ? 'Aufstehen am ' + date + ' um ' + plan.wakeTime + ' Uhr.' :
+    scheduled ? date + ' um ' + plan.wakeTime + ' Uhr · Schlafziel ' + sleepDuration(settings.goal) + '.' :
+      date + ' · Dein Schlafzeitfenster ist ' + settings.earliestBed + '–' + settings.latestBed + ' Uhr.';
   const reason = sleepCalendarNote(plan) + (plan.shortBuffer ? ' Bis dahin bleiben ab dem Aufstehen weniger als ' + settings.lead + ' Minuten Puffer.' : '');
   const available = plan.minutesLeft ?? plan.plannedMinutes;
   const shortfall = settings.goal - available;
@@ -33,12 +36,13 @@ export function renderSleepPlan({ plan, settings, now, calendarIncomplete }, sle
   const schedule = plan.conflict ? 'Um ' + plan.conflict.time + ' Uhr beginnt ein Eintrag, der mit dem Schlaffenster zusammenfällt.' :
     plan.plannedMinutes > 0 && !plan.alreadyArose && plan.bedDay !== today(now) && plan.minutesLeft === null ?
       'Schlafenszeit am ' + showDate(plan.bedDay) + '.' : '';
-  const stats = sleepHistory(sleepRows ?? [], now);
-  const summary = stats ? 'Letzte 7 Tage · Ø ' + sleepDuration(stats.average) + ' aus ' + stats.count +
+  const stats = compact ? null : sleepHistory(sleepRows ?? [], now);
+  const summary = compact ? '' : stats ? 'Letzte 7 Tage · Ø ' + sleepDuration(stats.average) + ' aus ' + stats.count +
     (stats.count === 1 ? ' Tag mit Schlafdaten' : ' Tagen mit Schlafdaten') : sleepRows ? 'Noch keine Schlafwerte aus den letzten 7 Tagen.' : '';
   const difference = stats && stats.average < settings.goal ? ' · ' + sleepDuration(settings.goal - stats.average) + ' unter deinem Ziel' : '';
   const history = summary ? '<p class="sleep-plan-history">' + esc(summary + difference) + '</p>' : '';
-  const note = [availability, reason, schedule, calendarIncomplete ? 'Externe Kalender werden gerade nicht vollständig berücksichtigt.' : ''].filter(Boolean).join(' ');
+  const note = (compact ? [sleepCalendarNote(plan), plan.conflict ? schedule : '', calendarIncomplete ? 'Kalenderdaten noch nicht vollständig.' : ''] :
+    [availability, reason, schedule, calendarIncomplete ? 'Kalenderdaten werden gerade nicht vollständig berücksichtigt.' : '']).filter(Boolean).join(' ');
   return '<section class="panel sleep-plan" aria-labelledby="sleep-plan-title"><span class="tile-icon" aria-hidden="true">' + icon('moon', 20) +
     '</span><div class="sleep-plan-copy"><p class="hint">Schlafplan</p><h2 id="sleep-plan-title">' + esc(label) + '</h2><p>' + esc(details) + '</p>' +
     (note ? '<p class="hint">' + esc(note) + '</p>' : '') + history + '</div>' +

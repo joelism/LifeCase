@@ -9,8 +9,13 @@ export const decisionWhen = (item) => [showDate(item.date), item.time,
   item.endTime ? 'bis ' + item.endTime : ''].filter(Boolean).join(' ');
 const eventAction = e => e.row ? button('Eintrag öffnen', 'decision-record', e.row.id, 'calendar') :
   button('Tag im Kalender öffnen', 'decision-day', e.date, 'calendar');
-const card = (label, title, details, actions) => '<article class="decision-card"><p class="hint">' + esc(label) +
-  '</p><h3>' + esc(title) + '</h3>' + details + '<div class="actions">' + actions + '</div></article>';
+const card = (label, title, details, actions, status = 'Prüfen') => '<article class="decision-card lc-review-card">' +
+  '<header class="lc-review-head"><div><p class="lc-eyebrow">' + esc(label) + '</p><h3>' + esc(title) +
+  '</h3></div><span class="lc-review-status">' + esc(status) + '</span></header>' + details +
+  '<footer class="actions lc-card-actions">' + actions + '</footer></article>';
+const group = (title, cards, id) => cards.length ? '<section class="lc-review-section" aria-labelledby="' + id + '">' +
+  '<h2 id="' + id + '">' + esc(title) + ' <span class="lc-list-count">' + cards.length + '</span></h2><div class="decision-list">' +
+  cards.join('') + '</div></section>' : '';
 export const decisionEvidence = item => typeof item?.evidence === 'string' ? item.evidence.trim().slice(0, 600) : '';
 const isDate = d => /^\d{4}-\d{2}-\d{2}$/.test(d) && Number.isFinite(Date.parse(d)) && new Date(d).toISOString().slice(0,10) === d;
 const isClock = t => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(t);
@@ -38,11 +43,11 @@ export function makeDecisionInbox(ctx) {
       esc(decisionWhen(entry.proposal)) + '</p></div>' +
       entry.matches.map(e => '<div><strong>' + esc(e.source) + '</strong><p>' + esc(decisionWhen(e)) + '</p></div>').join('') +
       entry.collisions.map(e => '<div><strong>' + esc(e.source) + '</strong><p>' + esc(e.title + ' · ' + decisionWhen(e)) + '</p></div>').join('') + '</div>';
-    const details = (evidence ? '<blockquote>' + esc(evidence) + '</blockquote>' : '') + sources +
-      (entry.collisions.length ? '<p class="banner">Mögliche Überschneidung</p>' : '') +
+    const details = sources + (evidence ? '<details class="lc-source-expand"><summary>Textstelle aus der E-Mail</summary><blockquote>' + esc(evidence) + '</blockquote></details>' : '') +
+      (entry.collisions.length ? '<p class="hint">Mögliche Überschneidung</p>' : '') +
       (entry.matches.length > 1 ? '<p>Mehrere bestehende Termine kommen infrage. Wähle den richtigen ausdrücklich.</p>' :
         entry.matches.length === 1 ? '<p>Ein bestehender Termin kommt infrage. LifeCase trägt keinen zweiten ein.</p>' : '');
-    return card(entry.source + ' · Mailvorschlag', entry.title, details, button('Vorschlag und Quelle prüfen', 'decision-mail', entry.id, 'mail'));
+    return card(entry.source + ' · Mailvorschlag', entry.title, details, button('Vorschlag und Quelle prüfen', 'decision-mail', entry.id, 'mail', 'primary'), entry.collisions.length ? 'Zeitkonflikt' : entry.matches.length ? 'Abgleichen' : 'Prüfen');
   }
   function view() {
     const { mail, deferred, collisions } = loadModel();
@@ -53,11 +58,15 @@ export function makeDecisionInbox(ctx) {
     const calendar = collisions.map(({first,other}) => card('Kalender · Überschneidung', first.title + ' / ' + other.title,
       '<p>' + esc(first.source + ': ' + decisionWhen(first) + ' · ' + other.source + ': ' + decisionWhen(other)) + '</p>',
       eventAction(first) + eventAction(other)));
-    const all = [...mailCards, ...scanCards, ...calendar];
+    const total = mailCards.length + scanCards.length + calendar.length;
+    const guide = '<div class="lc-review-overview"><p>Prüfe Vorschläge und Zeitkonflikte an einem Ort. Änderungen übernimmst du selbst.</p>' +
+      '<div class="lc-review-counts"><span><strong>' + mailCards.length + '</strong> Mailvorschläge</span><span><strong>' +
+      scanCards.length + '</strong> Scans</span><span><strong>' + calendar.length + '</strong> Zeitkonflikte</span></div></div>';
     return heading('Entscheidungen', button('Aktualisieren', 'decision-refresh', '', 'refresh')) +
-      (incomplete ? '<p class="banner">Mindestens eine Quelle konnte nicht vollständig aktualisiert werden.</p>' : '') +
+      guide + (incomplete ? '<p class="banner">Mindestens eine Quelle konnte nicht vollständig aktualisiert werden.</p>' : '') +
       (loading ? '<p class="hint" role="status">Quellen werden aktualisiert …</p>' : '') +
-      (all.length ? '<div class="decision-list">' + all.join('') + '</div>' :
+      (total ? group('Mailvorschläge', mailCards, 'review-mail') + group('Zurückgestellte Scans', scanCards, 'review-scans') +
+        group('Zeitkonflikte', calendar, 'review-calendar') :
         (loading ? '' : panel('Keine offenen Entscheidungen', '<p>Neue Mailvorschläge, zurückgestellte Scans und Überschneidungen erscheinen hier.</p>')));
   }
   function reviewScan(id) {

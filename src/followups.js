@@ -2,7 +2,7 @@ import { db, get, message, userError } from './backend.js';
 import { openDialog } from './editor.js';
 import { followupDraft, followupTiming } from './followup-model.js';
 import { showDate, today } from './model.js';
-import { button, empty, esc, tag } from './ui.js';
+import { button, empty, esc } from './ui.js';
 import { panel } from './views.js';
 
 const table = 'lifecase_followups';
@@ -35,17 +35,19 @@ export function makeFollowups(ctx) {
     const cards = rows.map(row => {
       const timing = followupTiming(row,day);
       const source = row.provider === 'google' ? 'Gmail' : 'Outlook';
-      return '<article class="followup-card"><strong>' + esc(row.document_label) + '</strong> ' +
-        tag(timing,timing === 'Offen' ? '' : 'warning') + '<p class="row-sub">' +
-        esc([row.sender_label,row.subject,showDate(row.due_on)].join(' · ')) + '</p>' +
-        '<details><summary>' + esc('Zusage · '+source) + '</summary><blockquote class="mail-content">' + esc(row.evidence) + '</blockquote></details>' +
-        (row.match_received_at ? '<p class="hint"><strong>Möglicher Eingang</strong>. Prüfe den Anhang; LifeCase hat die Zusage nicht erledigt.</p>' +
+      return '<article class="followup-card lc-review-card"><header class="lc-review-head"><div>' +
+        '<p class="lc-eyebrow">' + esc(source + ' · Zusage') + '</p><h3>' + esc(row.document_label) +
+        '</h3></div><span class="lc-review-status" data-tone="' + (timing === 'Offen' ? 'neutral' : 'warning') + '">' +
+        esc(timing) + '</span></header><div class="lc-followup-meta"><strong>Bis ' + esc(showDate(row.due_on)) +
+        '</strong><span>' + esc([row.sender_label,row.subject].filter(Boolean).join(' · ')) + '</span></div>' +
+        '<details class="lc-source-expand"><summary>' + esc('Zusage · '+source) + '</summary><blockquote class="mail-content">' + esc(row.evidence) + '</blockquote></details>' +
+        (row.match_received_at ? '<p class="lc-followup-arrival"><strong>Möglicher Eingang</strong><span>Prüfe den Anhang. Die Zusage bleibt offen.</span></p>' +
           '<details><summary>Textstelle aus der späteren Antwort</summary><blockquote class="mail-content">' + esc(row.match_evidence) + '</blockquote></details>' : '') +
-        '<div class="actions">' + button('Nachfrage entwerfen','followup-draft',row.id,'mail') +
+        '<div class="actions lc-card-actions">' + button('Nachfrage entwerfen','followup-draft',row.id,'mail','primary') +
         button('Als erledigt markieren','followup-done',row.id,'check') +
         button('Nicht weiter verfolgen','followup-dismiss',row.id,'close') + '</div></article>';
     }).join('');
-    return panel('Offene Zusagen','<div class="panel-body settings-content">' +
+    return panel('Offene Zusagen','<div class="panel-body settings-content lc-followups">' +
       '<p>LifeCase erkennt klare Zusagen aus neuen Nachrichten, wenn die Mailprüfung aktiv ist. Nachrichten werden nicht versendet.</p>' +
       (error ? '<p class="banner" role="alert">' + esc(error) + '</p>' : '') +
       (cards || empty('mail',busy ? 'Zusagen werden geladen …' : 'Noch keine offenen Zusagen')) +

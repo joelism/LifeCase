@@ -5,9 +5,9 @@ import { openAppointmentDraft, readAppointmentDraft } from './appointment-dialog
 import { assistantChronicleFields, dossierEntries, findAssistantDossier, reviewChronicleDossier } from './assistant-dossiers.js';
 import { archive, records, saveIntakeRecord, saveRecord, message, userError } from './backend.js';
 import { connection } from './connections-api.js';
-import { appointmentDayQuestion, calendarRecordTitle, duplicateAppointment, interpretAppointment, interpretTask } from './calendar-assistant.js';
+import { appointmentDayQuestion, calendarRecordTitle, duplicateAppointment, interpretAppointment, interpretTask, interpretWorkShift } from './calendar-assistant.js';
 import { displayedAgenda, expandEvents, providers } from './connected-model.js';
-import { errorAt, openDialog } from './editor.js';
+import { editRecord, errorAt, openDialog } from './editor.js';
 import { icon } from './icons.js';
 import { findLunchSlot, lunchRequest, lunchSlotIsFree } from './lunch.js';
 import { lunchLabel, shiftWorkdays } from './workday.js';
@@ -407,6 +407,9 @@ export function makeAssistant(ctx, currentAccounts) {
       '<div class="assistant-bubble assistant"><p>' + (aiAvailable ?
       'Was möchtest du erledigen? Du kannst mir zum Beispiel deine Einkaufsliste diktieren, nach einer E-Mail fragen oder einen Termin verschieben.' :
       'Erfasse einen Termin oder eine Aufgabe oder suche eine Mittagspause.') + '</p></div>';
+    const starters = !history.length && !sleep ? '<div class="chat-starters"><span>Zum Einstieg</span><div class="actions">' +
+      [['Was steht morgen an?', 'calendar'],['Morgen arbeite ich von ', 'briefcase'],['Aufgabe: ', 'tasks']]
+        .map(([text,symbol]) => button(text.trim(), 'chat-starter', text, symbol)).join('') + '</div></div>' : '';
     const controls = !proposal ? '' :
       '<div class="assistant-tools">' +
       (proposal.destinations.length ? '<label class="input-wrap">Blockieren in<select data-lunch-target>' +
@@ -426,7 +429,7 @@ export function makeAssistant(ctx, currentAccounts) {
       '<div class="assistant-tools"><div class="actions">' +
       button('Termin prüfen', 'care-review', '', 'calendar', 'primary') + button('Entwurf verwerfen', 'care-discard') +
       '</div></div>' : '';
-    return '<p class="hint assistant-running">' + status + '</p>' + (history.length || !sleep ? messages : '') + caseControls + appointmentControls + (!busy ? workspace.buttons() : '') +
+    return '<p class="hint assistant-running">' + status + '</p>' + (history.length || !sleep ? messages : '') + starters + caseControls + appointmentControls + (!busy ? workspace.buttons() : '') +
       (!busy ? controls + sleepBubble(sleep) + mailQuestion() : '<p class="hint assistant-running" role="status">Einen Moment …</p>');
   }
   function open(autoLunch = false, sleepDay = '') {
@@ -496,6 +499,12 @@ export function makeAssistant(ctx, currentAccounts) {
     });
     thread.addEventListener('click', event => {
       const control = event.target.closest('button');
+      if (control?.hasAttribute('data-chat-starter')) {
+        field.value = control.dataset.chatStarter;
+        pendingMessage = field.value;
+        field.focus();
+        return;
+      }
       if (control?.hasAttribute('data-workspace-choice')) { run(() => workspace.choose(Number(control.dataset.workspaceChoice))); return; }
       if (control?.hasAttribute('data-sleep-reply') && shownSleep) {
         const wake = control.dataset.sleepReply;
@@ -555,13 +564,24 @@ export function makeAssistant(ctx, currentAccounts) {
           if (!opened && epoch === ctx.epoch()) add('assistant', 'Der Vorschlag ist gerade nicht verfügbar. Prüfe ihn unter «Terminprüfung».');
         });
       }
+      const shift = interpretWorkShift(text);
       const answer = readSleepReply(text, question?.plan.morning);
-      if (!answer && aiAvailable === null) return;
+      if (!shift && !answer && aiAvailable === null) return;
       workspace.clear();
       agendaDay = ''; agendaEntries = []; showOtherMailQuestions = false;
       field.value = '';
       pendingMessage = '';
       add('user', text);
+      if (shift) {
+        if (shift.status === 'ready') {
+          add('assistant', 'Ich habe eine Arbeitsschicht erkannt. Prüfe den Entwurf vor dem Speichern.');
+          editRecord('Kalender', null, ctx, shift.fields);
+        } else {
+          add('assistant', 'Für die Schicht brauche ich den Tag sowie Beginn und Ende, zum Beispiel «Morgen arbeite ich von 10:30 bis 18:00».');
+          draw();
+        }
+        return;
+      }
       if (proposal && isYes(text)) return run(blockLunch);
       if (proposal && isNo(text)) return cancel();
       if (proposal && /^(?:andere zeit|später)[.! ]*$/i.test(text)) return run(alternative);

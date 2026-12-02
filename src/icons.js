@@ -1,4 +1,8 @@
 const icons = {
+  home: '<path d="m3 10 9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
+  briefcase: '<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M3 12h18m-10 0v2h2v-2"/>',
+  scan: '<path d="M4 8V5a1 1 0 0 1 1-1h3m8 0h3a1 1 0 0 1 1 1v3m0 8v3a1 1 0 0 1-1 1h-3m-8 0H5a1 1 0 0 1-1-1v-3M4 12h16"/>',
+
   spark: '<path d="M11 2.5 13.2 9l6.3 2-6.3 2.2-2.2 6.3-2.1-6.3L2.5 11l6.4-2L11 2.5Zm8 13.5v5m-2.5-2.5h5"/>',
   week: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18M7 15h3m4 0h3M7 18h3m4 0h3"/>',
   chat: '<path d="M21 11.5s0 6.5-8.8 6.5H8l-4 3v-4.7C2.7 15.1 2 13.5 2 11.5 2 7.4 6.2 4 11.5 4S21 7.4 21 11.5Z"/><path d="M7.5 11.5h.1m3.9 0h.1m3.9 0h.1" stroke-width="2.2"/>',

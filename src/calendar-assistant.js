@@ -154,6 +154,19 @@ export function interpretAppointment(input, draft = null, reference = new Date()
   return { status: 'ready', draft: next };
 }
 
+// Recognise an explicit work statement, not an appointment involving work.
+export function interpretWorkShift(input, reference = new Date()) {
+  const text = String(input ?? '').trim();
+  if (!text || /[?]/u.test(text) || /\b(?:termin\w*|gespräch|besprechung|treffen|meeting|vielleicht|nicht|kein\w*|frei|wann|wie lange|was|wechseln|ändern|statt)\b/iu.test(text)) return null;
+  const statement = /\b(?:ich\s+arbeite|arbeite\s+ich|habe\s+(?:ich\s+)?(?:eine\s+)?(?:(?:heute|morgen|übermorgen)\s+)?schicht)\b|^(?:meine\s+)?(?:arbeits)?schicht\s*:/iu;
+  if (!statement.test(text) || /\b(?:ich\s+)?arbeite\s+(?:ich\s+)?(?:heute\s+|morgen\s+)?an\s/iu.test(text)) return null;
+  const parsed = interpretAppointment('Arbeitsschicht ' + text.replace(/[.!]+$/, ''), null, reference);
+  if (parsed.status !== 'ready' || !parsed.draft.endTime) return { status: 'clarify' };
+  const { date, time, endTime, endDate, location } = parsed.draft;
+  return { status: 'ready', fields: { title: 'Arbeitsschicht', kind: 'Schicht', date, time, endTime,
+    ...(endDate ? { endDate } : {}), ...(location ? { location } : {}) } };
+}
+
 export function legacyChatAppointment(row) {
   if (sectionOf(row) !== 'Kalender' || value(row, 'kind') !== 'Termin' ||
       row.fields.intakeSource !== 'Terminassistent' || row.fields.chatVersion) return null;

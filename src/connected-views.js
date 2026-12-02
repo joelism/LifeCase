@@ -24,55 +24,77 @@ function outlookSetup(callback) {
     '</ol></details>';
 }
 
+const connectionStatus = (label, tone = 'neutral') => '<span class="lc-review-status" data-tone="' + tone + '">' + esc(label) + '</span>';
+const serviceHeader = (mark, title, subtitle, status) => '<header class="lc-service-head"><div class="provider-heading">' + mark +
+  '<div><h2>' + esc(title) + '</h2><p>' + esc(subtitle) + '</p></div></div>' + status + '</header>';
+
 export function connectionsView(state) {
   const cards = Object.entries(providers).map(([key, provider]) => {
     const current = state.accounts?.[key];
-    return '<article class="panel integration-card"><div class="provider-heading">' + providerBadge(key) + '<div><h2>' + provider.title +
-      '</h2><p>' + provider.calendar + ' und E-Mails</p></div></div>' +
-      (current?.connected ? tag('Verbunden', 'positive') + '<p class="connection-address">' + esc(current.email) + '</p><div class="actions">' +
-        button('Posteingang öffnen', 'mail-provider', key, 'mail', 'primary') +
-        (current.calendarWrite ? tag('Kalender-Schreibzugriff', 'positive') : current.available ? button('Pausen im Kalender erlauben', 'connect-calendar-write', key, 'calendar') : '') +
-        (current.mailDrafts ? tag('E-Mail-Entwürfe erlaubt', 'positive') : button('E-Mail-Entwürfe erlauben', 'connect-mail-drafts', key, 'mail')) +
-        button('Trennen', 'disconnect', key, '', 'danger') + '</div>' :
-        current?.available ? '<p>Termine im Kalender anzeigen und einzelne Nachrichten deinen Dossiers zuordnen.</p>' +
-          button(key === 'microsoft' ? 'Outlook verbinden' : 'Verbinden', 'connect', key, 'link', 'primary') :
-        key === 'microsoft' ? (current ? outlookSetup(state.callback) :
-          '<p>' + (state.error ? 'Der Outlook-Status ist gerade nicht verfügbar.' : 'Verbindung wird geprüft …') + '</p>') :
-        '<p>' + (state.statusLoading ? 'Verbindung wird geprüft …' : 'Die Anbieterregistrierung ist noch offen.') + '</p>' +
+    const status = current?.connected ? connectionStatus('Verbunden','positive') :
+      state.statusLoading ? connectionStatus('Wird geprüft') :
+      !current && state.error ? connectionStatus('Status nicht verfügbar','warning') :
+      current?.available ? connectionStatus('Nicht verbunden') : connectionStatus('Einrichtung nötig','warning');
+    const header = serviceHeader(providerBadge(key),provider.title,'E-Mail und Kalender',status);
+    const content = current?.connected ? '<div class="lc-connection-address"><span>Konto</span><strong>' + esc(current.email) +
+      '</strong></div>' + '<div class="actions lc-card-actions">' +
+      button('Posteingang öffnen', 'mail-provider', key, 'mail', 'primary') + '</div>' +
+      '<details class="lc-source-expand"><summary>Berechtigungen und Konto</summary><div class="lc-service-permissions"><p>Lesen: E-Mails und Kalender</p>' +
+      (current.calendarWrite ? tag('Kalender-Schreibzugriff', 'positive') : current.available ? button('Pausen im Kalender erlauben', 'connect-calendar-write', key, 'calendar') : '') +
+      (current.mailDrafts ? tag('E-Mail-Entwürfe erlaubt', 'positive') : button('E-Mail-Entwürfe erlauben', 'connect-mail-drafts', key, 'mail')) +
+      button('Trennen', 'disconnect', key, '', 'danger') + '</div></details>' :
+      current?.available ? '<p>Zeige Termine an und lege einzelne Nachrichten in einem Dossier ab.</p>' +
+        button(key === 'microsoft' ? 'Outlook verbinden' : 'Verbinden', 'connect', key, 'link', 'primary') :
+      key === 'microsoft' ? (current ? outlookSetup(state.callback) :
+        note(state.error ? 'Der Outlook-Status ist gerade nicht verfügbar.' : 'Verbindung wird geprüft …')) :
+      note(state.statusLoading ? 'Verbindung wird geprüft …' : 'Die Anbieterregistrierung ist noch offen.') +
         '<details class="connection-guide"><summary>Einrichtung anzeigen</summary><p>' +
         'Registriere LifeCase als Webanwendung in Google Cloud und aktiviere Gmail API und Google Calendar API.' +
-        '</p>' + (state.callback ? '<code>' + esc(state.callback) + '</code>' : '') + '</details>') + '</article>';
+        '</p>' + (state.callback ? '<code>' + esc(state.callback) + '</code>' : '') + '</details>';
+    return '<article class="panel integration-card lc-service-card">' + header + content + '</article>';
   }).join('');
+  const drive = state.accounts?.drive;
+  const driveStatus = drive?.connected ? connectionStatus('Verbunden','positive') :
+    connectionStatus(state.statusLoading ? 'Wird geprüft' : drive?.available ? 'Nicht verbunden' :
+      state.error && !drive ? 'Status nicht verfügbar' : 'Einrichtung nötig');
   return heading('Verbindungen', button('Status prüfen', 'integration-refresh', '', 'refresh')) +
+    '<p class="lc-page-intro">Hier siehst du, welche Dienste LifeCase nutzt und welche Rechte du freigegeben hast.</p>' +
     (state.error ? '<div class="banner" role="alert">' + esc(state.error) + '</div>' : '') +
-    '<div class="integration-grid">' + cards + '<article class="panel integration-card"><div class="provider-heading"><span class="provider-mark apple">' +
-    icon('heart', 22) + '</span><div><h2>Apple Health</h2><p>Gesundheitsdaten vom iPhone</p></div></div><p>Importiere ausgewählte Tageswerte aus einem Apple-Health-Export.</p>' +
-    button('Gesundheitsdaten öffnen', 'view', 'Gesundheitsdaten', 'arrow') +
-    '</article><article class="panel integration-card"><div class="provider-heading"><span class="provider-mark google">G</span>' +
-    '<div><h2>Google Drive</h2><p>Scans und Originaldateien</p></div></div>' +
-    (state.accounts?.drive?.connected ? tag('Verbunden', 'positive') : '') +
-    button('Google Drive öffnen', 'view', 'Google Drive', 'arrow') + '</article></div>';
+    '<section class="lc-connected-section" aria-labelledby="lc-provider-mail"><h2 id="lc-provider-mail">Mail und Kalender</h2>' +
+    '<div class="integration-grid lc-service-grid">' + cards + '</div></section>' +
+    '<section class="lc-connected-section" aria-labelledby="lc-provider-data"><h2 id="lc-provider-data">Dokumente und Gesundheitsdaten</h2>' +
+    '<div class="integration-grid lc-service-grid"><article class="panel integration-card lc-service-card">' +
+    serviceHeader('<span class="provider-mark google" aria-hidden="true">G</span>','Google Drive','Dokumente',driveStatus) +
+    '<p>Wähle Arbeitspläne, Schreiben oder Originaldateien aus Drive.</p>' +
+    button('Google Drive öffnen', 'view', 'Google Drive', 'arrow') + '</article>' +
+    '<article class="panel integration-card lc-service-card">' +
+    serviceHeader('<span class="provider-mark apple" aria-hidden="true">' + icon('heart',22) + '</span>','Apple Health','Tageswerte',connectionStatus('Import')) +
+    '<p>Importiere ausgewählte Tageswerte aus einem Apple-Health-Export.</p>' +
+    button('Gesundheitsdaten öffnen', 'view', 'Gesundheitsdaten', 'arrow') + '</article></div></section>';
 }
 
 export function mailboxView(state) {
   const source = state.mail.provider;
+  const providerName = providers[source]?.title || 'E-Mail';
   const choices = Object.entries(providers).filter(([key]) => state.accounts?.[key]?.connected);
   const sourceButtons = choices.map(([key, item]) => '<button type="button" class="button" data-mail-provider="' + key + '" aria-pressed="' +
     (source === key) + '">' + providerBadge(key) + esc(item.title) + '</button>').join('');
-  const mailControls = '<div class="theme-choices mailbox-sources">' + sourceButtons + '</div><form class="filters" id="mail-search">' +
-    '<label class="input-wrap wide">In ' + providers[source].title + ' suchen<input type="search" name="query" maxlength="160" value="' +
+  const mailControls = '<section class="panel lc-mail-toolbar" aria-label="Postfach auswählen und durchsuchen">' +
+    '<div class="theme-choices mailbox-sources" role="group" aria-label="Postfach">' + sourceButtons + '</div><form class="filters" id="mail-search">' +
+    '<label class="input-wrap wide">In ' + esc(providerName) + ' suchen<input type="search" name="query" maxlength="160" value="' +
     esc(state.mail.query) + '" placeholder="Betreff, Absender oder Stichwort"></label><button class="button primary" type="submit">' + icon('search', 18) +
-    'Suchen</button></form>';
-  const list = state.mail.rows.map(row => '<button class="row mail-row" type="button" data-mail-open="' + esc(row.id) + '">' + providerBadge(source) +
-    '<span class="row-info"><span class="row-title">' + esc(row.subject) + '</span><span class="row-sub">' +
-    esc([row.sender, showTimestamp(row.date)].filter(Boolean).join(' · ')) + '</span></span><span class="row-tail">' +
-    (row.hasAttachments ? icon('paperclip', 17) : '') + icon('right', 16) + '</span></button>').join('');
+    'Suchen</button></form></section>';
+  const list = state.mail.rows.map(row => '<button class="row mail-row lc-mail-row" type="button" data-mail-open="' + esc(row.id) + '">' + providerBadge(source) +
+    '<span class="row-info"><span class="lc-mail-sender">' + esc(row.sender || 'Unbekannter Absender') + '</span><span class="row-title">' +
+    esc(row.subject || '(Ohne Betreff)') + '</span><span class="row-sub">' + esc(showTimestamp(row.date)) + '</span></span><span class="row-tail">' +
+    (row.hasAttachments ? '<span aria-label="Anhang vorhanden">' + icon('paperclip',17) + '</span>' : '') +
+    icon('right', 16) + '</span></button>').join('');
   return heading('Posteingang', button('.eml importieren', 'mail-import', '', 'upload') + button('Terminprüfung', 'view', 'Terminprüfung', 'calendar') + button('Verbindungen', 'view', 'Verbindungen', 'link')) +
     (state.statusLoading && !choices.length ? empty('mail', 'Verbindungen werden geprüft …') : !choices.length ?
       '<div class="panel">' + empty('mail', 'Verbinde dein E-Mail-Konto', 'Du kannst auch eine als .eml gespeicherte Nachricht direkt importieren.',
         button('Zu den Verbindungen', 'view', 'Verbindungen', 'link', 'primary')) + '</div>' : mailControls +
       (state.mail.error ? '<div class="banner" role="alert">' + esc(state.mail.error) + '</div>' : '') +
-      panel(state.mail.query ? 'Suchergebnisse' : 'Neueste Nachrichten', list || empty('mail',
+      panel(state.mail.query ? 'Suchergebnisse' : 'Neueste Nachrichten', list ? '<div class="lc-mail-list">' + list + '</div>' : empty('mail',
         state.mail.loading ? 'Nachrichten werden geladen …' : 'Keine Nachrichten in dieser Ansicht'),
       state.mail.loading ? tag('Lädt …') : jump('Aktualisieren', 'mail-reload', '', 'refresh')) +
       (state.mail.next && !state.mail.loading ? '<div class="mail-more">' + button('Mehr laden', 'mail-more', '', 'plus') + '</div>' : ''));
@@ -81,7 +103,7 @@ export function mailboxView(state) {
 export function mailDetail(mail, rows) {
   const dossiers = rows.filter(row => isActive(row) && sectionOf(row) === 'Fälle').sort((a, b) => nameOf(a).localeCompare(nameOf(b), 'de-CH'));
   return '<div class="mail-meta">' + providerBadge(mail.provider) + '<div><strong>' + esc(mail.sender) + '</strong>' +
-    '<span>' + esc(showTimestamp(mail.date)) + '</span></div></div><div class="mail-content">' + esc(mail.text || 'Kein Text in der Vorschau.') + '</div>' +
+    '<span>' + esc(showTimestamp(mail.date)) + '</span></div></div><p class="lc-eyebrow">Nachricht</p><div class="mail-content">' + esc(mail.text || 'Kein Text in der Vorschau.') + '</div><p class="lc-eyebrow">Im Dossier ablegen</p>' +
     '<label class="input-wrap">Dossier<select name="caseId" required>' + options([['', 'Dossier auswählen'], ...dossiers.map(row => [row.id, nameOf(row)])], '') +
     '</select></label>' + (!dossiers.length ? note('Lege zuerst im Bereich Fälle ein Dossier an.') : '') +
     '<label class="check"><input type="checkbox" name="original" checked> Originalnachricht als .eml speichern</label>' +
@@ -93,7 +115,7 @@ export function mailDetail(mail, rows) {
 }
 
 export function healthView(state) {
-  const info = measures[state.metric];
+  const info = measures[state.metric] || measures.sleep;
   const through = today();
   const from = shiftDate(through, 1 - Number(state.healthRange));
   const data = preferredHealthDays(state.health, state.metric, from, through);
@@ -114,16 +136,19 @@ export function healthView(state) {
   }
   const metricTabs = Object.entries(measures).map(([key, item]) => '<button class="button" type="button" data-health-metric="' + key + '" aria-pressed="' +
     (key === state.metric) + '">' + icon(item.icon, 17) + esc(item.label) + '</button>').join('');
-  const main = '<div class="panel-body health-content"><div class="health-toolbar"><div class="theme-choices">' + metricTabs +
+  const main = '<div class="panel-body health-content lc-health-content"><div class="health-toolbar"><div class="theme-choices lc-health-tabs" role="group" aria-label="Messwert">' + metricTabs +
     '</div><label class="input-wrap">Zeitraum<select data-health-range>' + options([['7','7 Tage'],['30','30 Tage'],['90','90 Tage'],['365','365 Tage']], state.healthRange) +
-    '</select></label></div>' + (recent ? '<div class="health-reading"><strong>' + formatter.format(recent.value) + '</strong> ' + esc(info.unit) +
-      '<span>' + esc(showDate(recent.day) + ' · ' + recent.source_name) + '</span></div>' + chart +
+    '</select></label></div>' + (recent ? '<div class="lc-health-summary"><div class="health-reading"><span class="lc-eyebrow">Letzter Wert</span><strong>' +
+      formatter.format(recent.value) + '</strong> ' + esc(info.unit) + '<span>' +
+      esc([showDate(recent.day),recent.source_name].filter(Boolean).join(' · ')) + '</span></div><div class="lc-health-count"><strong>' +
+      data.length + '</strong><span>' + (data.length === 1 ? 'Tag mit Messwert' : 'Tage mit Messwerten') + '</span></div></div>' + chart +
       '<details class="health-history"><summary>Tageswerte anzeigen</summary><div class="health-table-wrap"><table><thead><tr><th>Datum</th><th>Wert</th><th>Quelle</th></tr></thead><tbody>' +
       data.slice().reverse().map(row => '<tr><td>' + esc(showDate(row.day)) + '</td><td>' + formatter.format(row.value) + ' ' + esc(info.unit) +
       '</td><td>' + esc(row.source_name) + '</td></tr>').join('') + '</tbody></table></div></details>' :
       empty(info.icon, state.healthLoading ? 'Tageswerte werden geladen …' : 'Keine Werte in diesem Zeitraum', 'Die ausgewählten Messwerte erscheinen nach dem Import hier.')) + '</div>';
   return heading('Gesundheitsdaten', button('Schlafplan einstellen', 'sleep-settings', '', 'moon') +
     button('Apple-Health-Export importieren', 'health-import', '', 'upload', 'primary')) +
+    '<p class="lc-page-intro">Verlauf und Quellen deiner importierten Tageswerte.</p>' +
     (state.healthError ? '<div class="banner" role="alert">' + esc(state.healthError) + '</div>' : '') +
     panel(info.label, main) + panel('Datenquellen', '<div class="panel-body settings-content"><p>Apple Health · ' +
       (connected ? 'HealthKit-Tageswerte vorhanden' : 'ZIP- oder XML-Import') + '</p>' +

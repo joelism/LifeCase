@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve, extname } from 'node:path';
 import { chromium, webkit } from 'playwright';
 
-test('an overdue mail commitment shows its evidence, opens a draft and needs an explicit status change', async t => {
+async function fixture(t, showConnections = false) {
   const browser=await (process.env.LIFECASE_TEST_ENGINE==='webkit' ? webkit.launch() : chromium.launch({
     executablePath:process.env.LIFECASE_TEST_BROWSER || undefined
   }));
@@ -49,7 +49,11 @@ test('an overdue mail commitment shows its evidence, opens a draft and needs an 
     if(url.pathname.endsWith('/lifecase-connect')) {
       const action=req.postDataJSON()?.action;
       assert.ok(action!=='mail-draft' && action!=='mail-send','Draft flow must not contact the mail provider.');
-      return json(route,action==='status'?{accounts:{}}:action==='assistant-briefing'?{action:'briefing',text:'Übersicht',help:''}:{});
+      if (action === 'status') return json(route,{accounts:showConnections?{microsoft:{connected:true,available:true,email:account,accountRef:'demo-account'},
+        google:{available:true,connected:false},drive:{connected:true,available:true}}:{}});
+      if (action === 'mail') return json(route,{rows:[{id:'mail-demo',subject:'Ein sehr langer Testbetreff ohne Zeilenumbruch: '+ 'abc'.repeat(32),
+        sender:'Sara Beispiel',date:'2026-12-02T08:00:00Z',hasAttachments:true}],next:''});
+      return json(route,action==='assistant-briefing'?{action:'briefing',text:'Übersicht',help:''}:{});
     }
     return json(route,[]);
   });
@@ -59,6 +63,11 @@ test('an overdue mail commitment shows its evidence, opens a draft and needs an 
   await page.locator('#login-form [name=email]').fill(account);
   await page.locator('#login-form [name=password]').fill('fixture-only-password');
   await page.locator('#login-form [type=submit]').click();
+  return {page,mutations};
+}
+
+test('an overdue mail commitment shows its evidence, opens a draft and needs an explicit status change', async t => {
+  const {page,mutations}=await fixture(t);
   await page.getByRole('button',{name:'Mehr',exact:true}).click();
   await page.locator('[data-view="Entscheidungen"]:visible').first().click();
   await page.getByText('Überfällig',{exact:true}).waitFor();
@@ -73,4 +82,32 @@ test('an overdue mail commitment shows its evidence, opens a draft and needs an 
   await page.getByRole('button',{name:'Als erledigt markieren'}).click();
   await page.getByText('Noch keine offenen Zusagen',{exact:true}).waitFor();
   assert.deepEqual(mutations,[{status:'done'}]);
+});
+
+
+test('mobile connections, mail and health remain navigable without horizontal overflow', async t => {
+  const {page}=await fixture(t,true);
+  await page.setViewportSize({width:320,height:740});
+  const open = async (name) => {
+    await page.getByRole('button',{name:'Mehr',exact:true}).click();
+    await page.locator('[data-view="' + name + '"]:visible').first().click();
+  };
+  const width = async () => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth),320);
+  await open('Verbindungen');
+  await page.getByText('Mail und Kalender',{exact:true}).waitFor();
+  await page.getByText('Dokumente und Gesundheitsdaten',{exact:true}).waitFor();
+  const outlook = page.locator('.lc-service-card').filter({has:page.getByRole('heading',{name:'Outlook',exact:true})});
+  await outlook.getByText('Verbunden',{exact:true}).waitFor();
+  await outlook.getByText('Berechtigungen und Konto',{exact:true}).click();
+  await outlook.getByRole('button',{name:'Trennen',exact:true}).waitFor();
+  await width();
+  await outlook.getByRole('button',{name:'Posteingang öffnen',exact:true}).click();
+  await page.getByText('Sara Beispiel',{exact:true}).waitFor();
+  await page.getByRole('searchbox',{name:'In Outlook suchen'}).waitFor();
+  await width();
+  await open('Gesundheitsdaten');
+  await page.getByRole('group',{name:'Messwert'}).waitFor();
+  await page.getByRole('combobox',{name:'Zeitraum'}).selectOption('30');
+  await page.getByText('Keine Werte in diesem Zeitraum',{exact:true}).waitFor();
+  await width();
 });

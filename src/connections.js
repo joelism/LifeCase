@@ -155,7 +155,7 @@ export function makeConnections(ctx) {
       const rows = await healthRows(shiftDate(today(), -6), 'sleep');
       if (serial !== recentSleepSerial) return;
       state.recentSleep = rows;
-      update(['Tagesbrief']);
+      update(['Übersicht', 'Tagesbrief']);
     } catch { /* The suggested time can still be calculated from the calendar. */ }
   }
   async function loadHealth(force = false) {

@@ -48,12 +48,12 @@ export function openDocumentQuestion(ctx, sources, { question = '', scope = '' }
   const checkboxes=listed.map(source=>'<label class="check"><input name="source" type="checkbox" value="'+esc(source.id)+'"'+
     (!available(source) ? ' disabled' : listed.length===1?' checked':'')+'> '+esc(source.label)+
     (!available(source)?' (nicht verfügbar oder über 10 MB)':'')+'</label>').join('');
-  const form=openDialog('Frage zu Unterlagen', (scope?'<p class="hint">'+esc(scope)+'</p>':'')+
+  const form=openDialog('Frage zu Unterlagen', '<div class="document-evidence-form">'+(scope?'<p class="document-eyebrow">'+esc(scope)+'</p>':'')+
     '<label class="input-wrap wide">Deine Frage<textarea name="question" rows="3" maxlength="600" required>'+esc(question.slice(0,600))+'</textarea></label>'+
     '<fieldset><legend>Quellen auswählen</legend>'+checkboxes+'</fieldset>'+
-    '<p class="hint">LifeCase liest nur die gewählten Quellen (maximal fünf) auf diesem Gerät und zeigt belegte Textstellen. Fotos werden lokal per Texterkennung gelesen. Bei PDFs wird der vorhandene Text auf bis zu 25 Seiten geprüft.</p>'+
+    '<details><summary>Was wird gelesen?</summary><p class="hint">Nur die ausgewählten Quellen, maximal fünf. Fotos werden lokal auf deinem Gerät gelesen. Bei PDFs prüft LifeCase vorhandenen Text auf bis zu 25 Seiten.</p></details>'+
     (sources.length>listed.length?'<p class="hint">Hier erscheinen die ersten 40 Quellen. Öffne für weitere Dateien den betreffenden Eintrag.</p>':'')+
-    '<p class="form-error" role="alert" hidden></p><div data-evidence-result aria-live="polite"></div>',
+    '<p class="form-error" role="alert" hidden></p></div><div data-evidence-result aria-live="polite"></div>',
     button('Schliessen','close')+'<button type="submit" class="button primary">Quellen prüfen</button>',true).querySelector('form');
 
   async function run(picked,question,result) {
@@ -72,7 +72,7 @@ export function openDocumentQuestion(ctx, sources, { question = '', scope = '' }
     }
     if (ctx.epoch()!==epoch || !form.isConnected) return;
     const matches=matchEvidence(loaded,question);
-    result.innerHTML='<div class="panel-body">'+ (matches.length?
+    result.innerHTML='<div class="document-evidence-hits">'+ (matches.length?
       '<p><strong>Das steht in den geprüften Quellen:</strong></p>'+matches.map(item=>{
         const url=item.source.drive && driveUrl(item.source.drive.id);
         return '<article><p><strong>'+esc(item.source.label+(item.page?' · Seite '+item.page:''))+'</strong></p>'+

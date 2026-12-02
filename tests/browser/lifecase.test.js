@@ -19,16 +19,20 @@ after(async()=>{await browser?.close();});
 const json=(route,obj,status=200)=>route.fulfill({status,headers:{'Content-Type':'application/json; charset=utf-8','Access-Control-Allow-Origin':new URL(app).origin,'Access-Control-Allow-Headers':'*','Access-Control-Allow-Methods':'GET, POST, PATCH, OPTIONS'},body:JSON.stringify(obj)});
 const baseRecord={id:'20000000-0000-4000-8000-000000000001',section:'Einkaufen',revision:1,fields:{title:'Haushalt',items:[]},
   created_at:'2026-11-28T08:00:00Z',updated_at:'2026-11-28T08:00:00Z',archived_at:null};
-async function fixture(t,installed=false,agendaFixture=false) {
+async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
   const context=await browser.newContext({viewport:{width:390,height:844},timezoneId:'Europe/Zurich',serviceWorkers:'block'});
   t.after(()=>context.close());
   if (installed) await context.addInitScript(()=>{Object.defineProperty(navigator,'standalone',{value:true});});
   let allowed=false,ready=false,logins=0,refreshes=0,patches=0,confirmScope;
   let row=structuredClone(baseRecord);
   const writes=[],errors=[],calendarWrites=[],AI=[],briefingCalls=[],scanWrites=[];
-  const day = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'}).format(new Date());
+  const day = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'}).format(homeFixture ? new Date('2026-12-02T21:29:00Z') : new Date());
   const shift={...baseRecord,id:'30000000-0000-4000-8000-000000000001',section:'Kalender',
     fields:{ title:'Schicht Testfiliale', date:day, time:'10:30', endTime:'17:00', kind:'Schicht', status:'Offen' }};
+  const tomorrowRows=homeFixture ? [
+    {...shift,id:'30000000-0000-4000-8000-000000000002',fields:{...shift.fields,title:'Filiale Morgen',date:'2026-12-03',time:'10:30',endTime:'18:00'}},
+    {...shift,id:'30000000-0000-4000-8000-000000000003',fields:{...shift.fields,title:'Über Arbeit sprechen',date:'2026-12-03',time:'15:00',endTime:'15:30',kind:'Termin'}},
+  ].filter((_,i)=>i || homeFixture!=='no-shift') : [];
   const caseId='50000000-0000-4000-8000-000000000001';
   const cases=[
     {...baseRecord,id:caseId,section:'Fälle',fields:{title:'Ausbildung'}},
@@ -38,7 +42,8 @@ async function fixture(t,installed=false,agendaFixture=false) {
     .format(new Date(Date.now()+3*86400000));
   const suggested={id:'40000000-0000-4000-8000-000000000001',provider:'microsoft',intake_key:'fixture',
     details:{title:'Unbestätigtes Gespräch',date:day,time:agendaFixture==='typo'?'18:00':'15:00',endTime:'',reason:'Startzeit bitte prüfen',evidence:'Beispielbeleg: Für das Gespräch wäre 15 Uhr möglich.'}};
-  const user={id:userId,email:account,role:'authenticated',aud:'authenticated',user_metadata:{},app_metadata:{}};
+  const user={id:userId,email:account,role:'authenticated',aud:'authenticated',user_metadata:homeFixture === 'confirmed' ?
+    {'lifecase_sleep_morning_2026-12-03':{date:'2026-12-03',wake:'07:30'}} : {},app_metadata:{}};
   const payload=Buffer.from(JSON.stringify({sub:userId,aal:'aal2',exp:Math.round(Date.now()/1000)+3600})).toString('base64url');
   const session={access_token:'eyJhbGciOiJub25lIn0.'+payload+'.fixture',refresh_token:'fixture-refresh',
     token_type:'bearer',expires_in:3600,user};
@@ -77,7 +82,7 @@ async function fixture(t,installed=false,agendaFixture=false) {
         assert.equal(url.searchParams.get('revision'),'eq.2');
         row={...row,...req.postDataJSON(),revision:3};return json(route,[row]);
       }
-      return json(route,single?row:agendaFixture==='scan'?[row,...cases,...scanWrites]:agendaFixture?[row,shift]:[row]);
+      return json(route,single?row:agendaFixture==='scan'?[row,...cases,...scanWrites]:agendaFixture?[row,shift,...tomorrowRows]:[row,...tomorrowRows]);
     }
     if (url.pathname.endsWith('/lifecase_appointment_suggestions') && agendaFixture) return json(route,agendaFixture==='multiple'?[suggested,{...suggested,id:'40000000-0000-4000-8000-000000000002',details:{...suggested.details,title:'Zweiter Vorschlag',time:'16:00'}}]:[suggested]);
     if (url.pathname.includes('/rpc/') && req.method()==='POST') calendarWrites.push(req.postDataJSON());
@@ -107,13 +112,15 @@ async function fixture(t,installed=false,agendaFixture=false) {
     }
     return route.abort();
   });
-  const page=await context.newPage();page.setDefaultTimeout(8000);page.on('pageerror',e=>errors.push(e.message));
+  const page=await context.newPage();page.setDefaultTimeout(8000);
+  if (homeFixture) await page.clock.setFixedTime(new Date('2026-12-02T21:29:00Z'));
+  page.on('pageerror',e=>errors.push(e.message));
   await page.goto(app);await page.locator('#login-form [name=email]').fill(account);
   await page.locator('#login-form [name=password]').fill('fixture-only-password');
   await page.locator('#login-form [type=submit]').click();
-  await page.locator('[data-assistant]').first().waitFor();
+  await page.locator('[data-assistant]:visible').first().waitFor();
   const ask=async text=>{
-    await page.locator('[data-assistant]').first().click();
+    await page.locator('[data-assistant]:visible').first().click();
     await page.getByText('OpenAI verarbeitet deine Chatnachricht',{exact:false}).waitFor();
     await page.getByRole('textbox',{name:'Deine Nachricht'}).fill(text);
     await page.getByRole('button',{name:'Nachricht senden'}).click();
@@ -147,7 +154,7 @@ test('installed-mode reload renews an expired session and simultaneous shopping 
     stored.expires_at=Math.floor(Date.now()/1000)-300;
     localStorage.setItem(key,JSON.stringify(stored));
   });
-  await f.page.reload();await f.page.locator('[data-assistant]').first().waitFor();
+  await f.page.reload();await f.page.locator('[data-assistant]:visible').first().waitFor();
   assert.equal(f.logins,1);assert.ok(f.refreshes>=1);
   await f.ask('Setze Milch und Brot auf meine Einkaufsliste.');
   await f.page.getByText('auf der Liste.',{exact:false}).waitFor();
@@ -169,7 +176,7 @@ test('an ambiguous appointment makes the bundled app ask instead of saving the m
 
 test('the app asks about an unresolved mail proposal and separates it from the daily agenda', async t => {
   const f=await fixture(t,false,true);
-  await f.page.locator('[data-assistant]').first().click();
+  await f.page.locator('[data-assistant]:visible').first().click();
   await f.page.getByText('Ein Mailtermin braucht deine Prüfung:').waitFor();
   await f.page.getByText(/Stimmt die vorgeschlagene Startzeit von 15:00 Uhr/).waitFor();
   const ask = async text => {
@@ -193,7 +200,7 @@ test('the app asks about an unresolved mail proposal and separates it from the d
 
 test('a typed answer opens the original mail proposal with a correction but does not save it', async t => {
   const f=await fixture(t,false,true);
-  await f.page.locator('[data-assistant]').first().click();
+  await f.page.locator('[data-assistant]:visible').first().click();
   await f.page.getByText('Ein Mailtermin braucht deine Prüfung:').waitFor();
   await f.page.getByRole('textbox',{name:'Deine Nachricht'}).fill('Nein, um 14:30');
   await f.page.getByRole('button',{name:'Nachricht senden'}).click();
@@ -206,7 +213,7 @@ test('a typed answer opens the original mail proposal with a correction but does
 
 test('short replies with multiple pending proposals ask which one and never choose silently', async t => {
   const f=await fixture(t,false,'multiple');
-  await f.page.locator('[data-assistant]').first().click();
+  await f.page.locator('[data-assistant]:visible').first().click();
   await f.page.getByText('Ein Mailtermin braucht deine Prüfung:').waitFor();
   await f.page.getByRole('textbox',{name:'Deine Nachricht'}).fill('Ja');
   await f.page.getByRole('button',{name:'Nachricht senden'}).click();
@@ -262,7 +269,7 @@ test('a relative deadline and two possible dossiers remain unanswered until the 
 
 test('the exact natural correction from an iPhone chat opens the right mail draft', async t => {
   const f=await fixture(t,false,'typo');
-  await f.page.locator('[data-assistant]').first().click();
+  await f.page.locator('[data-assistant]:visible').first().click();
   await f.page.getByText(/Startzeit von 18:00 Uhr/).waitFor();
   await f.page.getByRole('textbox',{name:'Deine Nachricht'}).fill('nein der termin ist un 15 Uhr');
   await f.page.getByRole('button',{name:'Nachricht senden'}).click();
@@ -278,8 +285,11 @@ test('new layout gives iPhone-sized screens direct everyday actions and a keyboa
   const mobile = page.getByRole('navigation', {name:'Mobile Navigation'});
   await page.getByText('Schicht Testfiliale', {exact:true}).waitFor();
   await page.getByRole('heading', {name:'Tagesplan', exact:true}).waitFor();
-  assert.equal(await mobile.locator('[aria-current=page]').innerText(), 'Heute');
-  assert.equal(await page.locator('main section').count(), 1);
+  assert.equal(await mobile.locator('[aria-current=page]').innerText(), 'Home');
+  assert.equal(await mobile.locator('button').nth(2).getAttribute('data-view'), 'Übersicht');
+  assert.equal(await mobile.getByRole('button',{name:'Scannen',exact:true}).count(),1);
+  assert.equal(await mobile.getByRole('button',{name:/Chat mit LifeCase/}).count(),1);
+  assert.equal(await page.locator('main .focus-agenda').count(), 1);
   const welcome = page.locator('.focus-heading');
   assert.equal(await welcome.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(20, 40, 78)');
   assert.ok((await welcome.boundingBox()).height < 155, 'welcome stays compact on the iPhone viewport');
@@ -294,7 +304,9 @@ test('new layout gives iPhone-sized screens direct everyday actions and a keyboa
   await quick.getByRole('button',{name:'Aufgabe',exact:true}).click();
   assert.equal(await quick.locator('select[name=kind]').inputValue(),'Aufgabe');
   await quick.locator('[data-close]').first().click();
-  await mobile.getByRole('button',{name:'Woche',exact:true}).click();
+  await mobile.getByRole('button',{name:'Scannen',exact:true}).click();
+  await page.getByRole('heading',{name:'Scannen',exact:true,level:1}).waitFor();
+  await mobile.getByRole('button',{name:'Plan',exact:true}).click();
   await page.getByRole('button',{name:'Tagesbrief',exact:true}).click();
   await page.getByRole('heading',{name:'Tagesbrief',exact:true,level:1}).waitFor();
   await page.getByText('Dein Überblick.',{exact:true}).waitFor();
@@ -304,7 +316,8 @@ test('new layout gives iPhone-sized screens direct everyday actions and a keyboa
   await page.getByRole('heading', {name:'Dokumente',exact:true}).waitFor();
   await page.getByRole('button', {name:'Google Drive',exact:true}).click();
   await page.getByRole('heading', {name:'Google Drive',exact:true,level:1}).waitFor();
-  await mobile.getByRole('button', {name:'Dossiers',exact:true}).click();
+  await mobile.getByRole('button',{name:'Mehr',exact:true}).click();
+  await page.getByRole('navigation',{name:'Hauptnavigation'}).getByRole('button',{name:'Dossiers',exact:true}).click();
   await page.getByRole('heading', {name:'Dossiers',exact:true,level:1}).waitFor();
   const more = mobile.getByRole('button',{name:'Mehr'});
   await more.click();
@@ -329,8 +342,9 @@ test('new layout gives iPhone-sized screens direct everyday actions and a keyboa
 });
 
 test('captures the finished light and dark interface with synthetic records', {skip:!process.env.LIFECASE_QA_DIR}, async t => {
-  const {page} = await fixture(t, false, true);
+  const {page} = await fixture(t, false, true, 'confirmed');
   await page.getByText('Schicht Testfiliale', {exact:true}).waitFor();
+  await page.getByRole('heading',{name:/Schlafenszeit/}).waitFor();
   await page.screenshot({path:process.env.LIFECASE_QA_DIR+'/lifecase-iphone.png'});
   await page.setViewportSize({width:1440,height:950});
   await page.screenshot({path:process.env.LIFECASE_QA_DIR+'/lifecase-desktop.png'});
@@ -339,4 +353,47 @@ test('captures the finished light and dark interface with synthetic records', {s
   await page.screenshot({path:process.env.LIFECASE_QA_DIR+'/lifecase-desktop-dark.png',animations:'disabled'});
   const action = page.locator('.focus-agenda');
   assert.equal(await action.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(18, 29, 49)');
+});
+
+
+test('22:29 Zurich: confirmed bedtime and tomorrow work are visible directly on Home', async t => {
+  const f = await fixture(t, false, true, 'confirmed');
+  const {page} = f;
+  await page.getByRole('heading',{name:'Schlafenszeit 23:30 Uhr',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Deine Arbeitsschicht',exact:true}).waitFor();
+  const work = page.locator('.home-tomorrow');
+  await work.getByText('10:30–18:00',{exact:true}).waitFor();
+  assert.match(await work.innerText(),/Filiale Morgen/);
+  assert.doesNotMatch(await work.innerText(),/Über Arbeit sprechen/);
+  await work.getByRole('button',{name:'Morgen im Kalender öffnen'}).click();
+  await page.getByRole('heading',{name:'Kalender',exact:true,level:1}).waitFor();
+  assert.equal(await page.locator('.day[aria-pressed=true]').getAttribute('data-day'),'2026-12-03');
+  await page.getByText('Über Arbeit sprechen',{exact:true}).waitFor();
+  await page.getByRole('navigation',{name:'Mobile Navigation'}).getByRole('button',{name:/Chat mit LifeCase/}).click();
+  await page.getByRole('textbox',{name:'Deine Nachricht'}).waitFor();
+  assert.deepEqual(f.calendarWrites,[]);
+  assert.deepEqual(f.errors,[]);
+});
+
+test('22:29 without a confirmed wake time: real work offers an unsaved suggestion, a normal appointment does not', async t => {
+  const known = await fixture(t, false, true, 'unconfirmed');
+  await known.page.getByRole('heading',{name:'Vorschlag: 01:30 Uhr schlafen',exact:true}).waitFor();
+  await known.page.getByText('Wenn du um 09:30 Uhr aufstehst. Noch nicht bestätigt.',{exact:true}).waitFor();
+  const other = await fixture(t, false, true, 'no-shift');
+  await other.page.getByText('Keine Arbeitsschicht eingetragen.',{exact:true}).waitFor();
+  await other.page.getByRole('heading',{name:'Wann möchtest du aufstehen?',exact:true}).waitFor();
+});
+
+test('mobile chat opens an explicit shift as an editable unsaved Arbeitsschicht', async t => {
+  const f = await fixture(t, false, true, 'confirmed');
+  await f.page.getByRole('navigation',{name:'Mobile Navigation'}).getByRole('button',{name:/Chat mit LifeCase/}).click();
+  await f.page.getByRole('textbox',{name:'Deine Nachricht'}).fill('Morgen arbeite ich von 10:30 bis 18:00.');
+  await f.page.getByRole('button',{name:'Nachricht senden'}).click();
+  const form = f.page.locator('dialog form');
+  assert.equal(await form.locator('[name=kind]').inputValue(),'Schicht');
+  assert.equal(await form.locator('[name=date]').inputValue(),'2026-12-03');
+  assert.equal(await form.locator('[name=time]').inputValue(),'10:30');
+  assert.equal(await form.locator('[name=endTime]').inputValue(),'18:00');
+  assert.deepEqual(f.calendarWrites,[]);
+  assert.deepEqual(f.AI,[]);
 });

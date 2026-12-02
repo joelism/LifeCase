@@ -15,6 +15,8 @@ const login={access_token:'eyJhbGciOiJub25lIn0.'+encoded+'.fixture',refresh_toke
 const row=(id,section,title,fields)=>({id,section,fields:{title,...fields},archived_at:null,revision:1,created_at:'2026-12-02T06:00:00Z'});
 const rows=[
   row(caseId,'Fälle','Ausbildung',{}),
+  row('20000000-0000-4000-8000-000000000004','Einkaufen','Wochenliste',{items:[{id:'milk',name:'Milch',quantity:'2 l',done:false}]}),
+  row('20000000-0000-4000-8000-000000000005','Einkaufen','Apotheke',{items:[{id:'cream',name:'Creme',quantity:'1',done:true}]}),
   row('20000000-0000-4000-8000-000000000002','Chronik','Standortnotiz',{caseIds:[caseId],notes:'Reiche die unterschriebene Kopie bis 15.12.2026 ein.'}),
   row('20000000-0000-4000-8000-000000000003','Chronik','Unbeteiligte Notiz',{notes:'Reiche stattdessen das falsche Formular ein.'})
 ];
@@ -114,4 +116,34 @@ test('the selected dossier quotes linked notes and nothing from unrelated record
   assert.equal(await f.page.getByText(/falsche Formular/).count(),0);
   await f.page.getByRole('button',{name:'Quelle öffnen'}).click();
   await f.page.getByRole('heading',{name:'Standortnotiz'}).waitFor();
+});
+
+test('the mobile document screens keep scan choices and the local Drive fallback discoverable',async t=>{
+  const f=await fixture(t,false);
+  await f.go('Scannen');
+  await f.page.getByRole('heading',{name:'Was möchtest du erfassen?'}).waitFor();
+  await f.page.getByRole('button',{name:'Dokument scannen',exact:true}).waitFor();
+  await f.page.getByRole('button',{name:'Arbeitsplan hochladen',exact:true}).waitFor();
+  await f.page.getByRole('heading',{name:'Letzte Scans'}).waitFor();
+  await f.go('Google Drive');
+  await f.page.getByRole('heading',{name:'Google Drive durchsuchen'}).waitFor();
+  await f.page.getByText('Nicht eingerichtet',{exact:true}).waitFor();
+  await f.page.getByLabel('Datei über «Dateien» wählen').waitFor();
+  await f.page.getByRole('button',{name:'Datei öffnen',exact:true}).waitFor();
+  assert.equal(await f.page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+});
+
+
+test('shopping keeps list switching, item entry and checked items obvious on mobile',async t=>{
+  const f=await fixture(t,false);
+  await f.go('Einkaufen');
+  await f.page.getByRole('heading',{name:'Meine Listen'}).waitFor();
+  await f.page.getByRole('heading',{name:'Wochenliste'}).waitFor();
+  await f.page.getByRole('button',{name:'Milch abhaken'}).waitFor();
+  await f.page.getByLabel('Artikel',{exact:true}).waitFor();
+  await f.page.getByRole('button',{name:/Apotheke/}).click();
+  await f.page.getByRole('heading',{name:'Apotheke'}).waitFor();
+  await f.page.getByText('Alles auf dieser Liste ist abgehakt.').waitFor();
+  await f.page.getByText('Abgehakt · 1').click();
+  await f.page.getByRole('button',{name:'Creme wieder öffnen'}).waitFor();
 });

@@ -1,0 +1,76 @@
+/* Scoped to the week agenda; the month and Today pages keep their own styles. */
+.planner-page{
+ --week-work:#387fa3; --week-meeting:#7463b1; --week-task:#95621f;
+ display:grid; gap:14px; min-width:0;
+}
+:root[data-theme="dark"] .planner-page{--week-work:#7abada;--week-meeting:#b2a8e8;--week-task:#e2b774}
+.planner-page [data-week-lane="work"]{--lane:var(--week-work)}
+.planner-page [data-week-lane="appointments"]{--lane:var(--week-meeting)}
+.planner-page [data-week-lane="tasks"]{--lane:var(--week-task)}
+.planner-page .heading{margin-bottom:0}
+.planner-overview{
+ background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:10px 10px 11px;
+}
+.planner-week-top{display:grid;grid-template-columns:44px minmax(0,1fr) 44px;align-items:center;gap:4px;text-align:center}
+.planner-week-top .icon-btn{height:44px;width:44px;border-radius:13px}
+.planner-week-top small,.planner-week-top strong{display:block}
+.planner-week-top small{color:var(--muted);font-size:11px;font-weight:650}
+.planner-week-top strong{font-size:clamp(15px,3.6vw,19px);line-height:1.25;color:var(--text);font-variant-numeric:tabular-nums}
+.planner-strip{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;margin:8px 0 9px}
+.planner-strip button{display:grid;justify-items:center;align-content:center;gap:2px;min-height:62px;border:1px solid transparent;background:transparent;color:var(--muted);border-radius:11px;padding:4px 0}
+.planner-strip button>span:first-child{font-size:10px;font-weight:650}
+.planner-strip button strong{font-size:19px;line-height:1.15;color:var(--text);font-variant-numeric:tabular-nums}
+.planner-strip button:hover{background:var(--soft)}
+.planner-strip button[aria-current="date"]{border-color:var(--line);background:var(--soft)}
+.planner-strip button[aria-current="date"] strong{color:var(--accent)}
+.planner-strip button[aria-pressed="true"]{background:var(--blue-bg);border-color:var(--accent)}
+.planner-date-marks{height:7px;display:flex;align-items:center;gap:3px}
+.planner-date-marks i,.planner-lane-dot{display:block;width:5px;height:5px;border-radius:50%;background:var(--lane)}
+.planner-week-summary{text-align:center;color:var(--muted);font-size:11px;padding:0 0 7px;font-variant-numeric:tabular-nums}
+.planner-shortcuts{display:flex;align-items:center;justify-content:center;gap:3px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:7px}
+.planner-shortcuts .button{min-height:38px;border-color:transparent;background:transparent;color:var(--accent);padding:5px 7px;font-size:12px}
+.planner-shortcuts .button:hover{background:var(--soft)}
+.planner-filters{display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+.planner-filters button{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);border-radius:999px;background:var(--panel);padding:5px 10px;min-height:36px;font-size:12px;color:var(--muted);font-weight:620}
+.planner-filters button[aria-pressed="true"]{background:var(--blue-bg);color:var(--accent);border-color:var(--accent)}
+.planner-filters .planner-all-days{margin-left:auto;color:var(--accent);border-color:transparent}
+.planner-layout,.planner-agenda,.planner-priorities{display:grid;gap:12px;align-items:start;min-width:0}
+.planner-day,.planner-priority{border:1px solid var(--line);border-radius:17px;background:var(--panel);padding:1px 10px 4px}
+.planner-day-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:48px;padding-inline:3px}
+.planner-day-heading>div{display:flex;align-items:baseline;gap:9px;min-width:0}
+.planner-day-heading h2,.planner-priority h2{font-size:15px;letter-spacing:-.01em}
+.planner-day-heading span{font-size:12px;color:var(--muted)}
+.planner-day-heading button{min-height:38px}
+.planner-priority h2{display:flex;align-items:center;gap:8px;margin:12px 3px}
+.planner-priority.is-overdue h2{color:var(--rose)}
+.planner-entry{display:grid;grid-template-columns:36px minmax(0,1fr);gap:0 7px;align-items:center;border-top:1px solid var(--line);padding:6px 2px;min-width:0}
+.planner-entry-icon,.planner-check{display:grid;place-items:center;width:35px;height:36px;border-radius:10px;background:var(--soft);color:var(--lane)}
+.planner-check{border:1px solid var(--line);min-height:40px}
+.planner-check:hover{background:var(--blue-bg);border-color:var(--lane)}
+.planner-entry-main{min-width:0;width:100%;min-height:38px;display:grid;gap:1px;padding:3px 2px;background:transparent;text-align:left;overflow-wrap:anywhere;border-radius:8px}
+.planner-entry-main:hover strong{color:var(--accent)}
+.planner-entry-main strong{font-size:14px;font-weight:720}
+.planner-entry-main small{font-size:11px;font-variant-numeric:tabular-nums}
+.planner-entry-main .workday-break{justify-self:start}
+.planner-entry-actions{grid-column:2;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.planner-entry-actions:empty{display:none}
+.planner-entry-actions .button{padding:3px 7px;min-height:35px;font-size:11px}
+.planner-page .week-undo{margin:0}
+@media(min-width:620px){
+ .planner-overview{padding:13px 21px}
+ .planner-strip{gap:9px}
+ .planner-shortcuts{justify-content:center;gap:9px}
+ .planner-day,.planner-priority{padding-inline:14px}
+ .planner-entry{grid-template-columns:38px minmax(0,1fr) auto;gap:8px;padding:9px 2px}
+ .planner-entry-actions{grid-column:3}
+}
+@media(min-width:1030px){
+ .planner-layout.has-priority{grid-template-columns:minmax(0,1fr) minmax(235px,.43fr);gap:16px}
+ .planner-priority .planner-entry{grid-template-columns:36px minmax(0,1fr)}
+ .planner-priority .planner-entry-actions{grid-column:2}
+}
+@media(max-width:350px){
+ .planner-overview{padding-inline:6px}
+ .planner-shortcuts .button{padding-inline:4px;font-size:11px}
+ .planner-filters button{padding-inline:7px}
+}

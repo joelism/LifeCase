@@ -39,28 +39,40 @@ export function makeDrive(ctx, accounts, updateAccounts) {
     }
   }
   function activate() { if (ctx.view() === 'Google Drive' && !state.loaded && !state.loading) load(); }
-  const localPicker = '<form class="panel panel-body" id="drive-local"><label class="input-wrap wide">Datei über «Dateien» wählen (auch aus Google Drive)<input name="file" type="file" accept="application/pdf,image/png,image/jpeg,image/webp,image/bmp,image/gif,image/tiff,text/plain,text/markdown" required></label><button class="button" type="submit">Datei öffnen</button></form>';
+  const localPicker = (compact = false) => '<section class="panel document-file-card' + (compact ? ' document-file-card-compact' : '') + '">' +
+    '<div class="document-file-intro"><span class="tile-icon">' + icon('file',20) + '</span><div><span class="document-eyebrow">Einzelne Datei</span><h2>Vom Gerät auswählen</h2>' +
+    '<p>Öffne ein PDF, Bild oder eine Textdatei. Auf dem iPhone kannst du in «Dateien» auch Google Drive wählen.</p></div></div>' +
+    '<form class="document-file-form" id="drive-local"><label class="input-wrap wide">Datei über «Dateien» wählen' +
+    '<input name="file" type="file" accept="application/pdf,image/png,image/jpeg,image/webp,image/bmp,image/gif,image/tiff,text/plain,text/markdown" required></label>' +
+    '<button class="button ' + (compact ? '' : 'primary') + '" type="submit">Datei öffnen</button></form></section>';
   function view() {
     const info = accounts()?.drive;
-    const title = heading('Google Drive', info?.connected ? button('Drive trennen', 'drive-disconnect', '', 'close') : '');
-    if (!info?.connected) {
-      return title + '<div class="panel">' + empty('folder', info?.available ? 'Google Drive verbinden' :
-        accounts() ? 'Google Drive noch nicht eingerichtet' : 'Verbindungsstatus wird geladen …',
-        info?.available ? 'LifeCase kann Google-Dokumente, PDFs und Bilder aus deinem Drive lesen. Du wählst die Dokumente für den Import.' :
-        accounts() ? 'Für die Verbindung braucht LifeCase eine Google-OAuth-Registrierung und die aktivierte Drive API.' : '',
-        info?.available ? button('Mit Google verbinden', 'connect', 'drive', 'link', 'primary') : '') + '</div>' + localPicker;
-    }
+    const title = heading('Google Drive');
+    const loading = !accounts();
+    const stateText = info?.connected ? 'Verbunden' : info?.available ? 'Nicht verbunden' : loading ? 'Status wird geladen' : 'Nicht eingerichtet';
+    const card = '<section class="panel document-drive-connection"><div class="document-file-intro"><span class="tile-icon">' + icon('folder',20) +
+      '</span><div><span class="document-eyebrow">Direkte Verbindung</span><h2>Google Drive durchsuchen</h2>' +
+      '<p>' + (info?.connected ? 'Ordner durchsuchen oder nach Namen suchen. LifeCase liest nur die Datei, die du auswählst.' :
+        info?.available ? 'Verbinde Google, um Google-Dokumente, PDFs und Bilder direkt auszuwählen.' :
+        loading ? 'LifeCase prüft, ob Google Drive verbunden werden kann.' :
+        'Die direkte Verbindung ist noch nicht eingerichtet. Du kannst stattdessen einzelne Dateien öffnen.') +
+      '</p></div></div><div class="document-drive-actions">' + tag(stateText, info?.connected ? 'positive' : '') +
+      (info?.connected ? button('Drive trennen','drive-disconnect','','close') : info?.available ?
+        button('Mit Google verbinden','connect','drive','link','primary') : '') + '</div></section>';
+    if (!info?.connected) return title + '<div class="document-page document-drive-page">' + card + localPicker() + '</div>';
     const files = state.rows.map(file => '<button type="button" class="row drive-row" data-drive-open="' + esc(file.id) + '">' +
       '<span class="tile-icon">' + icon(file.folder ? 'folder' : 'file', 18) + '</span><span class="row-info"><span class="row-title">' +
       esc(file.name) + '</span><span class="row-sub">' + esc(file.folder ? 'Ordner' : [showDate(file.date), file.size ? new Intl.NumberFormat('de-CH', { maximumFractionDigits: 1 }).format(file.size / 1024 / 1024) + ' MB' : ''].filter(Boolean).join(' · ')) +
       '</span></span>' + icon('right', 16) + '</button>').join('');
     const crumbs = state.stack.length ? state.stack.map(item => item.name).join(' / ') : 'Meine Ablage';
-    return title + localPicker + '<form class="filters" id="drive-search"><label class="input-wrap wide">Dateiname suchen<input name="query" type="search" maxlength="160" value="' +
-      esc(state.query) + '" placeholder="z. B. Arztzeugnis"></label><button class="button primary" type="submit">' + icon('search', 17) + 'Suchen</button></form>' +
+    return title + '<div class="document-page document-drive-page">' + card + '<section class="panel document-drive-browser">' +
+      '<form class="document-drive-search" id="drive-search"><label class="input-wrap wide">Dateiname suchen<input name="query" type="search" maxlength="160" value="' +
+      esc(state.query) + '" placeholder="z. B. Arztzeugnis"></label><button class="button primary" type="submit">' + icon('search',17) + 'Suchen</button></form>' +
       (state.error ? '<p class="banner" role="alert">' + esc(state.error) + '</p>' : '') +
-      panel(state.query ? 'Suchergebnisse' : crumbs, files || empty('folder', state.loading ? 'Dateien werden geladen …' : 'Keine Google-Dokumente, Bilder oder PDFs'),
-        state.loading ? tag('Lädt …') : state.stack.length || state.query ? button('Zurück', 'drive-up', '', 'left') : '') +
-      (state.next && !state.loading ? '<div class="mail-more">' + button('Mehr laden', 'drive-more', '', 'plus') + '</div>' : '');
+      '<div class="panel-head document-drive-folder"><h3>' + esc(state.query ? 'Suchergebnisse' : crumbs) + '</h3>' +
+      (state.loading ? tag('Lädt …') : state.stack.length || state.query ? button('Zurück','drive-up','','left') : '') +
+      '</div><div aria-busy="' + state.loading + '">' + (files || empty('folder',state.loading ? 'Dateien werden geladen …' : 'Keine Google-Dokumente, Bilder oder PDFs')) + '</div>' +
+      (state.next && !state.loading ? '<div class="mail-more">' + button('Mehr laden','drive-more','','plus') + '</div>' : '') + '</section>' + localPicker(true) + '</div>';
   }
   function fileActions(file) {
     if (!file || file.folder) return;
