@@ -1,5 +1,6 @@
 import { detectAppointments } from './appointment-intake.js';
 import { incomingMailPage, messageDetail } from './providers.js';
+import { recordFollowupSignals } from './followup-intake.js';
 
 const hour = 3600000;
 const swissDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Zurich', dateStyle: 'short' });
@@ -10,6 +11,48 @@ const sha = async value => [...new Uint8Array(await crypto.subtle.digest('SHA-25
 function finish(result) {
   if (result.error) throw new Error('LifeCase mail database is not available');
   return result.data;
+}
+
+// Keep title comparison aligned with the decision inbox, without pulling browser code into Edge.
+const canonicalTitle = text => String(text ?? '').normalize('NFKD').replace(/\p{Diacritic}/gu,'').toLocaleLowerCase('de-CH')
+  .replace(/^(?:(?:re|aw|wg|fw|fwd|terminvorschlag|terminbestaetigung|terminbestatigung|einladung|verschiebung|absage|erinnerung)\s*:\s*)+/u,'')
+  .replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+const knownTitle = new Set(['termin','gesprach','besprechung','meeting','einladung','erinnerung']);
+const appointments = new Set(['Termin','Gespräch','Arztbesuch']);
+const blocking = new Set([...appointments,'Schicht','Pause']);
+const clock = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+const dayShape = /^\d{4}-\d{2}-\d{2}$/;
+function slot(day,start,end,endDay) {
+  if (!dayShape.test(day ?? '') || !clock.test(start ?? '')) return null;
+  const from=day+'T'+start;
+  const through=clock.test(end ?? '') ? (dayShape.test(endDay ?? '') ? endDay : day)+'T'+end : '';
+  return { from,through:through > from ? through : '' };
+}
+export function appointmentReviewReason(candidate, entries) {
+  const key=canonicalTitle(candidate.title);
+  const active=entries.filter(row=>['','Offen',null,undefined].includes(row.state));
+  if (key && !knownTitle.has(key) && active.some(row=>appointments.has(row.kind ?? 'Termin') &&
+    row.day===candidate.date && canonicalTitle(row.title)===key)) return 'Mögliche Änderung eines bestehenden Termins';
+  const proposed=slot(candidate.date,candidate.time,candidate.endTime);
+  if (proposed && active.some(row=>{
+    if (!blocking.has(row.kind ?? 'Termin')) return false;
+    const event=slot(row.day,row.start,row.end,row.endDay);
+    return event && (event.from===proposed.from || (event.from < proposed.from ? event.through > proposed.from : proposed.through > event.from));
+  })) return 'Mögliche Überschneidung mit einem vorhandenen Eintrag';
+  return '';
+}
+
+async function safeguardAutomaticAppointments(service,owner,candidates) {
+  const days=[...new Set(candidates.filter(item=>item.automatic).flatMap(item=>[item.date,
+    new Date(Date.parse(item.date+'T12:00:00Z')-24*hour).toISOString().slice(0,10)]))];
+  if (!days.length) return candidates;
+  const lookup=await service.from('lifecase_records').select('title:fields->>title,day:fields->>date,kind:fields->>kind,state:fields->>status,start:fields->>time,end:fields->>endTime,endDay:fields->>endDate')
+    .eq('user_id',owner).eq('section','Kalender').is('archived_at',null).in('fields->>date',days).limit(300);
+  return candidates.map(item=>{
+    if (!item.automatic) return item;
+    const reason=lookup.error || !lookup.data || lookup.data.length===300 ? 'Kalender konnte nicht vollständig geprüft werden' : appointmentReviewReason(item,lookup.data);
+    return reason ? {...item,automatic:false,reviewReason:reason} : item;
+  });
 }
 
 export async function pollRules(service, loadLink, owner = '') {
@@ -89,8 +132,9 @@ async function pollProvider(service, loadLink, rule, provider) {
             catch(error) { if (error.status===404) return; throw error; }
             const received=new Date(mail.date);
             if (received < new Date(window.from) || received >= new Date(window.through)) return;
+            await recordFollowupSignals(service,{owner:user,provider,account:link.account,fingerprint,mail});
             const candidates=detectAppointments({subject:mail.subject,body:mail.text,reference:received});
-            const relevant=candidates.filter(c=>c.date>=swissDay.format(new Date()));
+            const relevant=await safeguardAutomaticAppointments(service,user,candidates.filter(c=>c.date>=swissDay.format(new Date())));
             const result=finish(await service.rpc('lifecase_store_mail_intake',{p_owner:user,p_provider:provider,p_fingerprint:fingerprint,p_candidates:relevant}));
             summary.checked++; summary.saved+=result.saved; summary.suggested+=result.suggested;
           }));

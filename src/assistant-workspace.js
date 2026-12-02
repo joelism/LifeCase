@@ -4,6 +4,7 @@ import { namedRows, normalize, recordSeeds, replyRecipient, shoppingFields } fro
 import { archive, ensureShoppingList, findRecord, message, records, userError } from './backend.js';
 import { connection, healthRows } from './connections-api.js';
 import { editRecord, errorAt, openDialog } from './editor.js';
+import { evidenceSources, sourceForDossier } from './document-evidence.js';
 import { measures } from './health-data.js';
 import { calendarEntries, dateOf, isActive, nameOf, recordSections, reminderDue, searchRecords, sectionOf, sections, sha256, shiftDate, showDate, today, value } from './model.js';
 import { button, esc, options } from './ui.js';
@@ -123,9 +124,31 @@ export function makeWorkspace(ctx, add) {
         return chooseRow('record',hits.filter(ctx.canPrepare),summary,row=>ctx.prepareAssistantRecord(row));
       }
       if (cmd.operation === 'record_answer') {
-        if (!hits.length) return show('Keine passenden Einträge gefunden.');
-        const sources=hits.slice(0,8).map(row=>summary(row)+'\n'+ (sections[sectionOf(row)]?.fields || []).filter(f=>f.type!=='links' && value(row,f.key)).map(f=>f.label+': '+value(row,f.key)).join('\n')).join('\n\n');
-        return show(await readAI('summary',sources)+'\n\nGrundlage: '+Math.min(8,hits.length)+' von '+hits.length+' Treffern.',[navigate('Suche')]);
+        const cases=rows.filter(row=>sectionOf(row)==='Fälle'&&isActive(row));
+        const exactCase = cmd.query && cases.filter(row=>normalize(nameOf(row))===normalize(cmd.query));
+        const wordForm = text => ' '+normalize(text).replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' ';
+        const explicit = cases.filter(row=>normalize(nameOf(row)).length>=2 &&
+          (wordForm(request).includes(wordForm(nameOf(row))) || wordForm(cmd.query).includes(wordForm(nameOf(row)))));
+        const dossier = selectedRow && sectionOf(selectedRow)==='Fälle' ? [selectedRow] :
+          exactCase?.length ? exactCase : explicit;
+        const open = async (sources, scope) => {
+          guard();
+          if (!sources.length) return show('Dazu habe ich keine lesbaren Quellen gefunden. Öffne ein anderes Dossier oder wähle eine Datei in Google Drive.',
+            [navigate('Suche'),navigate('Google Drive')]);
+          const { openDocumentQuestion } = await import('./document-question.js'); guard();
+          openDocumentQuestion(ctx,sources,{question:request,scope});
+        };
+        if (dossier?.length) return chooseRow('record',dossier,summary,row=>open(
+          sourceForDossier(rows,ctx.files(),row),'Dossier: '+nameOf(row)
+        ));
+        if (selectedRow) return open(evidenceSources(rows,ctx.files(),new Set([selectedRow.id])),nameOf(selectedRow));
+        if (hits.length && cmd.query) return chooseRow('record',hits,summary,row=>sectionOf(row)==='Fälle' ?
+          open(sourceForDossier(rows,ctx.files(),row),'Dossier: '+nameOf(row)) :
+          open(evidenceSources(rows,ctx.files(),new Set([row.id])),nameOf(row)));
+        if (cases.length) return chooseRow('record',cases,summary,row=>open(
+          sourceForDossier(rows,ctx.files(),row),'Dossier: '+nameOf(row)
+        ));
+        return show('Nenne ein Dossier oder öffne das betreffende Dokument.',[navigate('Suche'),navigate('Google Drive')]);
       }
       const exact = cmd.query && hits.filter(r=>normalize(nameOf(r))===normalize(cmd.query));
       const display = async row => {
@@ -176,9 +199,19 @@ export function makeWorkspace(ctx, add) {
     }
 
     if (cmd.operation.startsWith('drive_')) {
-      const response=await connection('drive-list',{provider:'drive',query:cmd.query}); guard();
-      const hits=cmd.position && !cmd.query && results.drive ? results.drive : response.rows;
-      const select=file=>file.folder ? go('Google Drive') : ctx.importDriveFile(file);
+      const status=await connection('status'); guard();
+      if (!status.accounts?.drive?.connected) return show('Google Drive ist nicht verbunden. Öffne Google Drive in LifeCase und wähle auf dem iPhone bei Bedarf eine Datei über «Dateien».',[navigate('Google Drive')]);
+      const previous = cmd.position && !cmd.query && results.drive;
+      const hits = previous || (await connection('drive-list',{provider:'drive',query:cmd.query})).rows; guard();
+      const select=async file=>{
+        guard();
+        if(file.folder) return go('Google Drive');
+        if(cmd.operation==='drive_import') return ctx.importDriveFile(file);
+        const { driveEvidence, openDocumentQuestion } = await import('./document-question.js'); guard();
+        const source=driveEvidence(file);
+        if(!source) return show('Diese Datei lässt sich nicht für eine Dokumentfrage öffnen.',[navigate('Google Drive')]);
+        openDocumentQuestion(ctx,[source],{scope:'Ausgewählte Datei aus Google Drive'});
+      };
       if (cmd.operation==='drive_import') return chooseRow('drive',hits,file=>file.name,select);
       results.drive=hits.slice(0,25);
       return show(hits.length ? hits.slice(0,10).map((r,i)=>(i+1)+'. '+r.name).join('\n') : 'Keine passenden Dateien gefunden.',

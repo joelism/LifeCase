@@ -66,7 +66,7 @@ export function makeConnections(ctx) {
         state.statusLoading = false;
         update(['Verbindungen', 'Posteingang', 'Terminprüfung', 'Google Drive']);
         if (ctx.view() === 'Posteingang') ensureMail();
-        if (['Übersicht', 'Kalender', 'Meine Woche'].includes(ctx.view())) agenda();
+        if (['Übersicht', 'Kalender', 'Meine Woche', 'Entscheidungen'].includes(ctx.view())) agenda();
       }
     }
   }
@@ -107,7 +107,11 @@ export function makeConnections(ctx) {
     }
   }
   async function agenda(force = false) {
-    if (!state.accounts) return;
+    if (!state.accounts) {
+      if (ctx.view() !== 'Entscheidungen') return;
+      await status();
+      if (!state.accounts) return false;
+    }
     const wanted = Object.keys(providers).filter(key => state.accounts[key]?.connected);
     const month = ctx.calendar().month;
     const first = month + '-01';
@@ -115,8 +119,9 @@ export function makeConnections(ctx) {
     const next = new Date(Date.UTC(year, monthNumber, 1)).toISOString().slice(0, 10);
     const dashboard = ctx.view() === 'Übersicht';
     const weekly = ctx.view() === 'Meine Woche';
-    const from = weekly ? shiftDate(ctx.weekStart(), -1) : dashboard ? today() : shiftDate(first, -6);
-    const through = weekly ? shiftDate(from, 8) : dashboard ? shiftDate(from, 30) : shiftDate(next, 13);
+    const decisions = ctx.view() === 'Entscheidungen';
+    const from = weekly ? shiftDate(ctx.weekStart(), -1) : dashboard ? today() : decisions ? shiftDate(today(),-1) : shiftDate(first, -6);
+    const through = weekly ? shiftDate(from, 8) : dashboard ? shiftDate(from, 30) : decisions ? shiftDate(today(),90) : shiftDate(next, 13);
     const key = [from, through, ...wanted].join('|');
     if (!force && key === state.eventsKey && (state.calendarLoading || state.events.length || state.calendarErrors.length || state.eventsLoaded)) return;
     const serial = ++calendarSerial;
@@ -126,8 +131,8 @@ export function makeConnections(ctx) {
     state.calendarErrors = [];
     state.calendarLoading = wanted.length > 0;
     state.eventsLoaded = !wanted.length;
-    update(['Übersicht', 'Kalender', 'Meine Woche']);
-    if (!wanted.length) return;
+    update(['Übersicht', 'Kalender', 'Meine Woche', 'Entscheidungen']);
+    if (!wanted.length) return true;
     const responses = await Promise.allSettled(wanted.map(provider => connection('calendar', { provider, from, through })));
     if (serial !== calendarSerial) return;
     state.events = [];
@@ -139,7 +144,8 @@ export function makeConnections(ctx) {
     }
     state.calendarLoading = false;
     state.eventsLoaded = true;
-    update(['Übersicht', 'Kalender', 'Meine Woche']);
+    update(['Übersicht', 'Kalender', 'Meine Woche', 'Entscheidungen']);
+    return !state.calendarErrors.length;
   }
   async function loadRecentSleep() {
     if (Date.now() - recentSleepAt < 5 * 60000) return;

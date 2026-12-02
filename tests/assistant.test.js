@@ -105,3 +105,20 @@ test('structured date check asks about alternatives but does not confuse a redun
   assert.equal(appointmentDayQuestion('Am Donnerstag, 03.12.2026, um 14:30', now), '');
   assert.equal(appointmentDayQuestion('Freitag um 14:30', now), '');
 });
+
+test('Google Docs are visible and only the selected document is exported as a PDF', async t => {
+  const docType='application/vnd.google-apps.document';
+  const fake = t.mock.method(global,'fetch',async input => {
+    const u=new URL(input);
+    if (u.pathname.endsWith('/files')) return Response.json({files:[{id:'google-doc',name:'Schreiben',mimeType:docType}]});
+    if (u.pathname.endsWith('/export')) return new Response('example-pdf');
+    return Response.json({id:'google-doc',mimeType:docType});
+  });
+  const {rows}=await listDriveFiles('token','','','');
+  assert.deepEqual([rows[0].name,rows[0].mime,rows[0].nativeDoc],['Schreiben','application/pdf',true]);
+  assert.equal(new TextDecoder().decode(await driveOriginal('token','google-doc')),'example-pdf');
+  const urls=fake.mock.calls.map(x=>new URL(x.arguments[0]));
+  assert.match(urls[0].searchParams.get('q'),/google-apps.document/);
+  assert.match(urls.at(-1).pathname,/files\/google-doc\/export$/);
+  assert.equal(urls.at(-1).searchParams.get('mimeType'),'application/pdf');
+});

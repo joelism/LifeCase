@@ -2,6 +2,7 @@ import { connection } from './connections-api.js';
 import { message, saveImportedMail, storeImportedOriginal, userError } from './backend.js';
 import { editRecord, errorAt, openDialog, openRecord } from './editor.js';
 import { icon } from './icons.js';
+import { driveEvidence, localEvidence, openDocumentQuestion } from './document-question.js';
 import { isActive, nameOf, sectionOf, sha256, showDate, today } from './model.js';
 import { button, empty, esc, options, tag } from './ui.js';
 import { heading, panel } from './views.js';
@@ -12,7 +13,8 @@ const acceptedSections = ['Fälle','Arztzeugnisse','Rezepte','Beweismittel','Ges
 export function makeDrive(ctx, accounts, updateAccounts) {
   const state = initial();
   let sequence = 0;
-  function reset() { ++sequence; Object.assign(state, initial()); }
+  let chosenFile = null;
+  function reset() { ++sequence; chosenFile=null; Object.assign(state, initial()); }
   function update() { if (ctx.view() === 'Google Drive') ctx.render(); }
   async function load(append = false) {
     if (!accounts()?.drive?.connected) return;
@@ -37,27 +39,37 @@ export function makeDrive(ctx, accounts, updateAccounts) {
     }
   }
   function activate() { if (ctx.view() === 'Google Drive' && !state.loaded && !state.loading) load(); }
+  const localPicker = '<form class="panel panel-body" id="drive-local"><label class="input-wrap wide">Datei über «Dateien» wählen (auch aus Google Drive)<input name="file" type="file" accept="application/pdf,image/png,image/jpeg,image/webp,image/bmp,image/gif,image/tiff,text/plain,text/markdown" required></label><button class="button" type="submit">Datei öffnen</button></form>';
   function view() {
     const info = accounts()?.drive;
     const title = heading('Google Drive', info?.connected ? button('Drive trennen', 'drive-disconnect', '', 'close') : '');
     if (!info?.connected) {
       return title + '<div class="panel">' + empty('folder', info?.available ? 'Google Drive verbinden' :
         accounts() ? 'Google Drive noch nicht eingerichtet' : 'Verbindungsstatus wird geladen …',
-        info?.available ? 'LifeCase kann PDFs und Bilder aus deinem Drive lesen. Du wählst die Dokumente für den Import.' :
+        info?.available ? 'LifeCase kann Google-Dokumente, PDFs und Bilder aus deinem Drive lesen. Du wählst die Dokumente für den Import.' :
         accounts() ? 'Für die Verbindung braucht LifeCase eine Google-OAuth-Registrierung und die aktivierte Drive API.' : '',
-        info?.available ? button('Mit Google verbinden', 'connect', 'drive', 'link', 'primary') : '') + '</div>';
+        info?.available ? button('Mit Google verbinden', 'connect', 'drive', 'link', 'primary') : '') + '</div>' + localPicker;
     }
     const files = state.rows.map(file => '<button type="button" class="row drive-row" data-drive-open="' + esc(file.id) + '">' +
       '<span class="tile-icon">' + icon(file.folder ? 'folder' : 'file', 18) + '</span><span class="row-info"><span class="row-title">' +
       esc(file.name) + '</span><span class="row-sub">' + esc(file.folder ? 'Ordner' : [showDate(file.date), file.size ? new Intl.NumberFormat('de-CH', { maximumFractionDigits: 1 }).format(file.size / 1024 / 1024) + ' MB' : ''].filter(Boolean).join(' · ')) +
       '</span></span>' + icon('right', 16) + '</button>').join('');
     const crumbs = state.stack.length ? state.stack.map(item => item.name).join(' / ') : 'Meine Ablage';
-    return title + '<form class="filters" id="drive-search"><label class="input-wrap wide">Dateiname suchen<input name="query" type="search" maxlength="160" value="' +
+    return title + localPicker + '<form class="filters" id="drive-search"><label class="input-wrap wide">Dateiname suchen<input name="query" type="search" maxlength="160" value="' +
       esc(state.query) + '" placeholder="z. B. Arztzeugnis"></label><button class="button primary" type="submit">' + icon('search', 17) + 'Suchen</button></form>' +
       (state.error ? '<p class="banner" role="alert">' + esc(state.error) + '</p>' : '') +
-      panel(state.query ? 'Suchergebnisse' : crumbs, files || empty('folder', state.loading ? 'Dateien werden geladen …' : 'Keine Bilder oder PDFs'),
+      panel(state.query ? 'Suchergebnisse' : crumbs, files || empty('folder', state.loading ? 'Dateien werden geladen …' : 'Keine Google-Dokumente, Bilder oder PDFs'),
         state.loading ? tag('Lädt …') : state.stack.length || state.query ? button('Zurück', 'drive-up', '', 'left') : '') +
       (state.next && !state.loading ? '<div class="mail-more">' + button('Mehr laden', 'drive-more', '', 'plus') + '</div>' : '');
+  }
+  function fileActions(file) {
+    if (!file || file.folder) return;
+    chosenFile = file;
+    const source = file.local ? localEvidence(file.local) : driveEvidence(file);
+    openDialog(file.local ? 'Ausgewählte Datei' : 'Google-Drive-Datei', '<p class="mail-content">'+esc(file.name)+'</p><div class="actions">'+
+      button('In LifeCase ablegen','drive-import-selected',file.id,'download')+
+      (source ? button('Frage zum Dokument','drive-question',file.id,'search','primary') : '')+
+      '</div>',button('Schliessen','close'));
   }
   function importFile(file) {
     if (!file.canDownload || file.size > 20 * 1024 * 1024) {
@@ -77,20 +89,21 @@ export function makeDrive(ctx, accounts, updateAccounts) {
       try {
         const chosen = form.elements.target.value;
         const existing = chosen ? candidates.find(row => row.id === chosen) : null;
-        const blob = await connection('drive-file', { provider: 'drive', id: file.id }, true);
+        const blob = file.local ?? await connection('drive-file', { provider: 'drive', id: file.id }, true);
         if (epoch !== ctx.epoch()) return;
-        const safeName = file.name.replace(/[\u0000-\u001f/\\]/g, '_').slice(0, 220) || 'Drive-Datei';
+        const rawName = file.nativeDoc && !/\.pdf$/i.test(file.name) ? file.name + '.pdf' : file.name;
+        const safeName = rawName.replace(/[\u0000-\u001f/\\]/g, '_').slice(0, 220) || 'Drive-Datei';
         const original = new File([blob], safeName, { type: file.mime });
         const fingerprint = await sha256(new Blob([file.id + ':' + await sha256(original)]));
         if (epoch !== ctx.epoch()) return;
-        const row = existing ?? await saveImportedMail({ title: safeName, source: 'Google Drive', date: today(), kind: file.mime === 'application/pdf' ? 'PDF' : 'Foto',
-          externalKey: 'drive:' + fingerprint });
+        const row = existing ?? await saveImportedMail({ title: safeName, source: file.local ? 'Dateiauswahl' : file.nativeDoc ? 'Google Docs · PDF-Kopie' : 'Google Drive', date: today(), kind: file.mime === 'application/pdf' ? 'PDF' : file.mime?.startsWith('image/') ? 'Foto' : 'Dokument',
+          externalKey: (file.local ? 'selected-file:' : 'drive:') + fingerprint });
         if (epoch !== ctx.epoch()) return;
         const saved = await storeImportedOriginal(row, original);
         if (epoch !== ctx.epoch()) return;
         ctx.addFile(saved);
         ctx.addRecord(row);
-        ctx.notify('Original aus Google Drive abgelegt.');
+        ctx.notify(file.local ? 'Original in LifeCase abgelegt.' : file.nativeDoc ? 'PDF-Kopie aus Google Docs abgelegt.' : 'Original aus Google Drive abgelegt.');
         if (!form.isConnected) return;
         if (existing) openRecord(row.id, ctx);
         else openDialog('Dokument abgelegt', '<p>' + esc(nameOf(row)) + '</p><div class="actions">' +
@@ -105,7 +118,13 @@ export function makeDrive(ctx, accounts, updateAccounts) {
       const selected = state.rows.find(row => row.id === data.driveOpen);
       if (!selected) return;
       if (selected.folder) { state.stack.push(selected); state.rows = []; state.query = ''; await load(); }
-      else importFile(selected);
+      else fileActions(selected);
+    } else if ('driveImportSelected' in data) {
+      if (chosenFile?.id===data.driveImportSelected) importFile(chosenFile);
+    } else if ('driveQuestion' in data) {
+      if (chosenFile?.id!==data.driveQuestion || (!chosenFile.local&&!accounts()?.drive?.connected)) return;
+      const source=chosenFile.local ? localEvidence(chosenFile.local) : driveEvidence(chosenFile);
+      if (source) openDocumentQuestion(ctx,[source],{scope:chosenFile.local?'Ausgewählte Datei':'Ausgewählte Datei aus Google Drive'});
     } else if ('driveUp' in data) {
       if (state.query) state.query = '';
       else state.stack.pop();
@@ -130,6 +149,14 @@ export function makeDrive(ctx, accounts, updateAccounts) {
     return true;
   }
   function submit(event) {
+    if (event.target.id==='drive-local') {
+      event.preventDefault();
+      const picked=new FormData(event.target).get('file');
+      if (!picked?.size||!localEvidence(picked)) {ctx.notify('Wähle ein lesbares PDF, Bild oder eine Textdatei.');return;}
+      if(picked.size>20*1024*1024) {ctx.notify('Diese Datei ist grösser als 20 MB.');return;}
+      fileActions({id:'local-file',name:picked.name,mime:picked.type,size:picked.size,canDownload:true,local:picked});
+      return;
+    }
     if (event.target.id !== 'drive-search') return;
     event.preventDefault();
     state.query = String(new FormData(event.target).get('query') ?? '').trim();

@@ -187,7 +187,8 @@ export function openRecord(id, ctx) {
   const edit = info?.fields && !arch ? button('Bearbeiten', 'edit', id, 'edit', 'primary') : '';
   const original = legacy ? (!legacy.title ? '<p class="banner">Der frühere Chat-Titel enthält keine Terminbezeichnung. Du kannst ihn unter «Bearbeiten» ergänzen.</p>' : '') +
     '<details class="record-extra"><summary>Ursprünglicher Chat-Titel</summary><p>' + esc(legacy.original) + '</p></details>' : '';
-  const exports = button('Verlauf', 'history', id, 'clock') + button('PDF', 'record-pdf', id, 'download') +
+  const question = !arch && (section==='Fälle' || section==='Beweismittel') ? button('Frage zu Unterlagen','document-question',id,'search') : '';
+  const exports = question + button('Verlauf', 'history', id, 'clock') + button('PDF', 'record-pdf', id, 'download') +
     (actionable ? button('Kalenderdatei', 'ics', id, 'calendar') : '');
   const tools = isAppointment ? '<div class="actions">' + plan + followUp + '</div><details class="record-extra"><summary>Weitere Aktionen</summary><div class="actions">' +
     exports + '</div></details>' : '<div class="actions">' + plan + followUp + exports + '</div>';
@@ -211,9 +212,22 @@ export function openRecord(id, ctx) {
   dialog.dataset.recordId = id;
 }
 export function bindRecordActions(target, ctx) {
-  const row = ctx.rows().find(item => item.id === (target.dataset.edit || target.dataset.archiveRecord || target.dataset.history || dialog.dataset.recordId));
+  const row = ctx.rows().find(item => item.id === (target.dataset.edit || target.dataset.archiveRecord || target.dataset.history || target.dataset.documentQuestion || dialog.dataset.recordId));
   if (!row) return;
   if (target.hasAttribute('data-edit')) editRecord(sectionOf(row), row, ctx);
+  if (target.hasAttribute('data-document-question') && !row.archived_at) {
+    const epoch=ctx.epoch();
+    task(target,async()=>{
+      const [{openDocumentQuestion},{evidenceSources,sourceForDossier}] = await Promise.all([
+        import('./document-question.js'),import('./document-evidence.js')
+      ]);
+      if (epoch!==ctx.epoch() || !target.isConnected) return;
+      const rows=ctx.rows();
+      const fileSources=sectionOf(row)==='Fälle' ? sourceForDossier(rows,ctx.files(),row) :
+        evidenceSources(rows,ctx.files(),new Set([row.id]));
+      openDocumentQuestion(ctx,fileSources,{scope:nameOf(row)});
+    },error=>ctx.notify(message(error)));
+  }
   if (target.hasAttribute('data-history')) {
     const epoch = ctx.epoch();
     const container = openDialog('Änderungsverlauf', '<p class="hint">Verlauf wird geladen …</p>' + errorBox, button('Zurück', 'open', row.id, 'left'));

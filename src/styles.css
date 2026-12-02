@@ -440,3 +440,13 @@ dialog:has(.assistant-thread) .dialog-body{min-height:0;grid-template-rows:minma
 .briefing-days dt{font-weight:720}
 .briefing-days dd{margin:3px 0 0;color:var(--muted);font-size:13px}
 .briefing-alerts{color:var(--accent);font-size:13px;font-weight:620}
+
+.decision-list{display:grid;gap:12px;margin-bottom:18px}
+.decision-card,.followup-card{min-width:0;border:1px solid var(--line);border-radius:16px;padding:16px;background:var(--panel);display:grid;gap:10px}
+.decision-card h3,.decision-card p,.followup-card p{margin:0;overflow-wrap:anywhere}
+.decision-card blockquote,.followup-card blockquote{margin:0;padding:10px 12px;border-left:3px solid var(--accent);background:var(--blue-bg);border-radius:5px 10px 10px 5px;overflow-wrap:anywhere}
+.decision-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px}
+.decision-grid>div{padding:9px 11px;border-radius:11px;background:var(--blue-bg)}
+.decision-grid p{margin-top:4px}
+.followup-card .actions,.decision-card .actions{flex-wrap:wrap}
+@media(max-width:480px){.decision-card,.followup-card{padding:12px}.decision-grid{grid-template-columns:minmax(0,1fr)}}

@@ -2,6 +2,8 @@ import { archive, findRecord, message, saveRecord, userError } from './backend.j
 import { calendarRecordTitle } from './calendar-assistant.js';
 import { providers } from './connected-model.js';
 import { lunchLabel } from './workday.js';
+import { meetingContext, meetingDraft, validMeetingDate } from './meeting-review.js';
+import { meetingProtocolId, persistMeetingReview } from './meeting-save.js';
 import { closeDialog, editRecord, errorAt, openDialog } from './editor.js';
 import { icon } from './icons.js';
 import { CH_ZONE, isActive, nameOf, sectionOf, shiftDate, showDate, today, value } from './model.js';
@@ -69,11 +71,122 @@ export function makePlanner(ctx) {
   const saving = new Set();
   function reset() { state.start = today(); state.selected = ''; state.completed = null; state.custom = false; saving.clear(); }
 
+  async function openMeeting(source, caseId) {
+    if (!validMeetingDate(source?.date) || source.date > today()) return;
+    const owner = ctx.owner();
+    if (!owner) return;
+    const epoch = ctx.epoch();
+    const opener = document.querySelector('#dialog form');
+    const id = await meetingProtocolId(owner,source);
+    if (epoch !== ctx.epoch() || (opener && !opener.isConnected)) return;
+    const previous = ctx.rows().find(row => row.id === id && sectionOf(row) === 'Gespräche');
+    if (previous?.archived_at || (previous && value(previous,'status') === 'Abgesagt')) {
+      ctx.notify('Dieses Gespräch ist nicht mehr aktiv.'); return;
+    }
+    const caseOptions = ctx.rows().filter(row=>sectionOf(row)==='Fälle' && isActive(row));
+    const selected = caseId ?? previous?.fields?.caseIds?.[0] ?? source.row?.fields?.caseIds?.[0] ?? '';
+    let draft = previous ? {notes:value(previous,'notes'), agreements:value(previous,'agreements'),tasks:[]} : null;
+    const body = '<div class="prep-subtitle"><strong>' + esc(source.title) + '</strong><p>' + esc(showDate(source.date)) +
+      '</p></div><div class="form-grid"><label class="input-wrap wide">Notizen zum Gespräch<textarea name="raw" rows="5" maxlength="12000" placeholder="Notizen: Was wurde besprochen?\nVereinbarung: Was steht fest?\nAufgabe: Wer erledigt was bis wann?"></textarea>' +
+      '<span class="hint">Du kannst hier schreiben oder über die Mikrofontaste deiner Tastatur diktieren. LifeCase nimmt selbst nichts auf.</span></label>' +
+      '<div class="actions wide">' + button('Entwurf erstellen','meeting-draft','','tasks') + '</div>' +
+      '<label class="input-wrap wide">Dossier<select name="caseId">' +
+      options([['','Kein Dossier'],...caseOptions.map(row=>[row.id,nameOf(row)])],selected) +
+      '</select></label><div id="meeting-review-body" class="wide"></div>' +
+      '<p class="form-error wide" role="alert" hidden></p></div>';
+    const footer = button('Schliessen','close') + '<button type="submit" class="button primary" name="saveMeeting">' +
+      icon('check',18) + 'Protokoll und Aufgaben speichern</button>';
+    const form = openDialog('Gespräch nachbereiten', body, footer, true).querySelector('form');
+    const review = form.querySelector('#meeting-review-body');
+    const save = form.elements.saveMeeting;
+    let savingReview = false;
+    const field = (name,label,txt) => '<label class="input-wrap wide">' + label + '<textarea name="' + name +
+      '" rows="3" maxlength="12000">' + esc(txt) + '</textarea></label>';
+    function renderDraft() {
+      save.disabled = !draft;
+      review.innerHTML = !draft ? '<p class="hint">Der Entwurf wird erst beim Speichern übernommen.</p>' :
+        '<div class="form-grid">' + field('protocolNotes','Gesprächsprotokoll',draft.notes) +
+        field('agreements','Vereinbarungen',draft.agreements) + '</div><fieldset class="links-control"><legend>Aufgaben zur Prüfung</legend>' +
+        '<div data-meeting-tasks></div><button type="button" class="button" data-meeting-task-add>' +
+        icon('plus',17) + 'Aufgabe ergänzen</button></fieldset>';
+      draft?.tasks.forEach(addTask);
+    }
+    function addTask(task = {}) {
+      const rows = review.querySelector('[data-meeting-tasks]');
+      if (!rows || rows.children.length >= 20) return;
+      const row = document.createElement('fieldset');
+      row.className = 'form-grid';
+      row.dataset.meetingTask = '';
+      row.dataset.evidence = task.source || '';
+      row.innerHTML = '<label class="check wide"><input type="checkbox" name="meetingTaskSelected" checked> Aufgabe übernehmen</label>' +
+        '<label class="input-wrap">Aufgabe<input name="meetingTaskTitle" maxlength="180" value="' + esc(task.title || '') + '"></label>' +
+        '<label class="input-wrap">Frist (optional)<input type="date" name="meetingTaskDate" value="' + esc(task.due || '') + '"></label>' +
+        (task.source ? '<p class="hint wide">Aus deiner Notiz: «' + esc(task.source) + '»</p>' : '') +
+        (task.dateQuestion ? '<p class="hint wide">Die Frist ist nicht eindeutig. Ergänze das konkrete Datum oder lasse es frei.</p>' : '');
+      rows.append(row);
+    }
+    renderDraft();
+    form.elements.raw.addEventListener('input',() => { if (!savingReview) save.disabled = true; });
+    form.addEventListener('click',event => {
+      if (savingReview) return;
+      const control = event.target.closest('button');
+      if (control?.hasAttribute('data-meeting-draft')) {
+        const raw = form.elements.raw.value.trim();
+        if (!raw) return errorAt(form,userError('Schreibe zuerst auf, was besprochen wurde.'));
+        form.querySelector('.form-error').hidden = true;
+        draft = meetingDraft(raw,source.date);
+        renderDraft();
+      } else if (control?.hasAttribute('data-meeting-task-add')) addTask();
+    });
+    form.addEventListener('submit',async event => {
+      event.preventDefault();
+      if (save.disabled || !draft || epoch !== ctx.epoch()) return;
+      save.disabled = true;
+      savingReview = true;
+      let editable = [];
+      form.querySelector('.form-error').hidden = true;
+      try {
+        const data = new FormData(form);
+        const notes = String(data.get('protocolNotes') ?? '').trim();
+        const agreements = String(data.get('agreements') ?? '').trim();
+        const caseId = String(data.get('caseId') ?? '');
+        if (caseId && !ctx.rows().some(row => row.id === caseId && isActive(row) && sectionOf(row) === 'Fälle'))
+          throw userError('Dieses Dossier ist nicht mehr verfügbar.');
+        if (!notes && !agreements) throw userError('Ergänze einen Protokollpunkt oder eine Vereinbarung.');
+        const tasks = [...review.querySelectorAll('[data-meeting-task]')].filter(row=>row.querySelector('[name=meetingTaskSelected]').checked).map(row=>{
+          const title = row.querySelector('[name=meetingTaskTitle]').value.trim();
+          const date = row.querySelector('[name=meetingTaskDate]').value;
+          if (!title || (date && !validMeetingDate(date))) throw userError('Prüfe Titel und Frist der ausgewählten Aufgaben.');
+          return {title,date,evidence:row.dataset.evidence};
+        });
+        const base = previous?.fields ?? {};
+        const fields = { ...base, title:source.title, date:source.date, time:source.time || '', notes, agreements,
+          status:'Durchgeführt', caseIds:caseId ? [caseId] : [], meetingSourceKey:source.key,
+          relatedIds:source.row && source.row.id !== id ? [...new Set([...(base.relatedIds ?? []),source.row.id])] : base.relatedIds ?? [],
+        };
+        editable = [...form.querySelectorAll('input, textarea, select, button')].filter(el=>!el.disabled);
+        editable.forEach(el=>{ el.disabled = true; });
+        const outcome = await persistMeetingReview(ctx,epoch,source,id,previous?.revision,fields,tasks);
+        if (epoch !== ctx.epoch() || !outcome) return;
+        if (form.isConnected) closeDialog();
+        ctx.notify('Protokoll gespeichert.' + (outcome.saved ? ' Aufgaben übernommen: ' + outcome.saved + '.' : ''));
+      } catch(error) {
+        if (epoch === ctx.epoch() && form.isConnected) errorAt(form,error);
+      } finally {
+        savingReview = false;
+        if (form.isConnected) {
+          editable.forEach(el=>{ el.disabled = false; });
+          save.disabled = false;
+        }
+      }
+    });
+  }
   function openPreparation(source, existing) {
     if (!source) return;
     const rows = ctx.rows();
     const prior = existing ?? rows.find(row => sectionOf(row) === 'Vorbereitung' && value(row, 'subjectKey') === source.key);
-    const linkedCases = preparationContext(rows, source, prior);
+    const activeSource = prior ? {...source,row:source.row ? {...source.row,fields:{...source.row.fields,caseIds:[]}} : null} : source;
+    const linkedCases = preparationContext(rows, activeSource, prior);
     const caseOptions = rows.filter(row => sectionOf(row) === 'Fälle' && (isActive(row) || linkedCases.caseIds.includes(row.id)));
     const positions = '<div id="prepare-checklist"></div><button type="button" class="button" data-prep-add>' + icon('plus', 17) + 'Punkt hinzufügen</button>';
     const recordLink = source.row ? button('Termin öffnen', 'open', source.row.id, 'calendar') : '';
@@ -81,6 +194,20 @@ export function makePlanner(ctx) {
       '<div class="chips">' + context.documents.map(row => '<button type="button" class="chip" data-open="' +
         esc(row.id) + '">' + esc(nameOf(row)) + '</button>').join('') + '</div>' :
       '<p class="hint">Im verknüpften Dossier sind keine passenden Unterlagen abgelegt.</p>';
+    const snapshot = (selectedSource = source, prep = prior) => {
+      const summary = meetingContext(ctx.rows(), selectedSource, prep);
+      const link = row => button(row.title, 'open',row.id,'folder');
+      const caseLine = summary.cases.map(row=>'<p><strong>' + esc(nameOf(row) + ' · ' + (value(row,'status') || 'Kein Status')) +
+        '</strong>' + (value(row,'goal') || value(row,'notes') ? '<br>' + esc(String(value(row,'notes') || value(row,'goal')).slice(0,340)) : '') + '</p>').join('');
+      const evidence = summary.evidence.map(row=>'<div>' + link(row) + '<p class="hint">' +
+        esc([showDate(row.date),row.text].filter(Boolean).join(' · ')) + '</p>' +
+        (row.open && row.open !== row.text ? '<p>Offen: ' + esc(row.open) + '</p>' : '') + '</div>').join('');
+      const open = summary.open.map(row=>'<li>' + link({id:row.id,title:nameOf(row)}) +
+        (value(row,'date') ? ' · ' + esc(showDate(value(row,'date'))) : '') + '</li>').join('');
+      return caseLine || evidence || open ? caseLine + evidence +
+        (open ? '<h4>Offene Fragen und Aufgaben</h4><ul>' + open + '</ul>' : '') :
+        '<p class="hint">Wähle ein Dossier, um seinen letzten Stand und offene Aufgaben zu sehen.</p>';
+    };
     const body = '<div class="prep-subtitle"><strong>' + esc(source.title) + '</strong><p>' + esc([showDate(source.date), source.time,
       source.source && providers[source.source]?.calendar].filter(Boolean).join(' · ')) + '</p></div><div class="form-grid">' +
       '<label class="input-wrap wide">Fragen und Stichpunkte<textarea name="notes" rows="4" maxlength="12000" placeholder="Was möchtest du besprechen?">' +
@@ -89,9 +216,11 @@ export function makePlanner(ctx) {
       options([['', 'Kein Dossier'], ...caseOptions.map(row => [row.id, nameOf(row)])], linkedCases.caseIds[0] || '') +
       '</select></label><label class="input-wrap">Status<select name="status">' +
       options(['Offen','Bereit'], prior?.fields?.status || 'Offen') +
-      '</select></label><section class="wide"><h3 class="subheading">Passende Unterlagen</h3><div id="prep-documents">' + documents() +
+      '</select></label><section class="wide"><h3 class="subheading">Letzter Stand im Dossier</h3><div id="prep-context">' +
+      snapshot(activeSource) + '</div></section><section class="wide"><h3 class="subheading">Passende Unterlagen</h3><div id="prep-documents">' + documents() +
       '</div></section><p class="form-error wide" role="alert" hidden></p></div>';
-    const footer = recordLink + (prior && isActive(prior) ? button('Archivieren', 'prep-archive', prior.id, 'archive') : '') + button('Schliessen', 'close') +
+    const footer = recordLink + (source.date && source.date <= today() ? button('Gespräch nachbereiten','prep-review','','message') : '') +
+      (prior && isActive(prior) ? button('Archivieren', 'prep-archive', prior.id, 'archive') : '') + button('Schliessen', 'close') +
       '<button type="submit" class="button primary">' + icon('check', 18) + 'Vorbereitung speichern</button>';
     const form = openDialog('Vorbereitung', body, footer, true).querySelector('form');
     const list = form.querySelector('#prepare-checklist');
@@ -110,11 +239,14 @@ export function makePlanner(ctx) {
       const control = event.target.closest('button');
       if (control?.hasAttribute('data-prep-add')) add({}, true);
       if (control?.hasAttribute('data-prep-remove')) control.closest('.prep-item').remove();
+      if (control?.hasAttribute('data-prep-review')) openMeeting(source,form.elements.caseId.value).catch(error=>ctx.notify(message(error)));
     });
     form.elements.caseId.addEventListener('change', () => {
       const caseId = form.elements.caseId.value;
       const selected = { fields: { caseIds: caseId ? [caseId] : [] } };
-      form.querySelector('#prep-documents').innerHTML = documents(preparationContext(ctx.rows(), source, selected));
+      const effective = {...source, row: source.row ? {...source.row,fields:{...source.row.fields,caseIds:[]}} : null};
+      form.querySelector('#prep-documents').innerHTML = documents(preparationContext(ctx.rows(), effective, selected));
+      form.querySelector('#prep-context').innerHTML = snapshot(effective,selected);
     });
     form.addEventListener('submit', async event => {
       event.preventDefault();

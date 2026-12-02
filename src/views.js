@@ -22,7 +22,7 @@ const kindStyle = {
 const statusColor = value => ({ Abgeschlossen: 'positive', Erledigt: 'positive', Wartet: 'amber', Abgesagt: 'rose', Archiviert: 'amber' })[value] || '';
 
 export const brand = '<span class="brand"><span class="brand-mark">' + icon('logo', 25) + '</span><span>LifeCase</span></span>';
-const navGroups = [['', 'Übersicht', 'Meine Woche', 'Kalender', 'Einkaufen', 'Scannen'], ['Postfach', 'Posteingang', 'Terminprüfung'], ['Dossiers', 'Fälle', 'Chronik', 'Gespräche', 'Beweismittel', 'Personen'], ['Gesundheit', 'Gesundheit', 'Arztzeugnisse', 'Rezepte', 'Gesundheitsdaten'], ['Werkzeuge', 'Erinnerungen', 'Google Drive', 'Suche', 'PDF-Export', 'Verbindungen']];
+const navGroups = [['', 'Übersicht', 'Meine Woche', 'Kalender', 'Einkaufen', 'Scannen'], ['Postfach', 'Entscheidungen', 'Posteingang', 'Terminprüfung'], ['Dossiers', 'Fälle', 'Chronik', 'Gespräche', 'Beweismittel', 'Personen'], ['Gesundheit', 'Gesundheit', 'Arztzeugnisse', 'Rezepte', 'Gesundheitsdaten'], ['Werkzeuge', 'Erinnerungen', 'Google Drive', 'Suche', 'PDF-Export', 'Verbindungen']];
 const navButton = (label, view, compact = false) => '<button class="' + (compact ? '' : 'nav-item') + '" type="button" data-view="' + esc(label) + '"' +
   (view === label ? ' aria-current="page"' : '') + '>' + icon(sections[label].icon, compact ? 21 : 18) +
   esc(compact ? ({ Übersicht: 'Heute', 'Meine Woche': 'Woche' })[label] ?? label : label) + '</button>';
@@ -120,7 +120,7 @@ export function checkInPanel(rows, limit = rows.length) {
   rows.length > limit ? jump('Alle Rückfragen', 'view', 'Erinnerungen') : '');
 }
 
-export function dashboard(rows, loading, connected, { name = '', suggestions = 0, briefing = '', sleep = '' } = {}) {
+export function dashboard(rows, loading, connected, { name = '', suggestions = 0, commitments = {}, briefing = '', sleep = '' } = {}) {
   const day = today();
   const active = rows.filter(isActive);
   const openCases = active.filter(row => sectionOf(row) === 'Fälle' && value(row, 'status') !== 'Abgeschlossen').length;
@@ -147,20 +147,22 @@ export function dashboard(rows, loading, connected, { name = '', suggestions = 0
   const priorities = [
     ['Fällige Erinnerungen', reminders, 'bell', 'rose', 'Erinnerungen|'],
     [overdue ? 'Überfällige Aufgaben' : 'Offene Aufgaben', overdue || datedTasks.length + undated, 'tasks', overdue ? 'amber' : '', 'Meine Woche|'],
-    ['Terminvorschläge', suggestions, 'mail', '', 'Terminprüfung|'],
+    ['Offene Terminvorschläge', suggestions, 'mail', '', 'Entscheidungen|'],
+    [commitments.partial ? 'Fällige Zusagen (mindestens)' : 'Fällige Zusagen', (commitments.due || 0) + (commitments.overdue || 0), 'tasks', 'amber', 'Entscheidungen|'],
     ['Offene Fälle', openCases, 'folder', '', 'Fälle|offen'],
   ].filter(([, count]) => count > 0);
   const glance = priorities.length ? '<section class="dash-glance panel"><h2>Im Blick</h2><div class="dash-glance-list">' +
     priorities.map(([label, count, symbol, color, target]) => '<button type="button" class="glance-row" data-metric="' + esc(target) +
       '"><span class="tile-icon ' + color + '">' + icon(symbol, 16) + '</span><span>' + esc(label) + '</span><strong>' + count +
       '</strong>' + icon('right', 14) + '</button>').join('') + '</div></section>' : '';
-  const urgent = reminders || overdue;
+  const urgent = reminders || overdue || commitments.due || commitments.overdue;
   return '<header class="day-welcome"><div><span class="day-date">' + esc(labels.format(new Date())) +
     '</span><h1>' + esc(greeting) + '</h1></div>' +
     button('Meine Woche', 'view', 'Meine Woche', 'week', 'day-week') + '</header>' + externalStatus(connected) +
     '<div class="dashboard-flow">' + checkInPanel(appointmentCheckIns(active), 2) + briefing + sleep + todayPanel + lunchNudge + '<nav class="dash-shortcuts" aria-label="Schnellzugriff">' +
     shortcut('plus', 'Eintrag erfassen', 'quick', '') + shortcut('chat', 'Assistent', 'assistant', '') +
     shortcut('camera', 'Dokument scannen', 'scan-start', 'document') + shortcut('mail', 'Posteingang', 'view', 'Posteingang') +
+    shortcut('tasks', 'Entscheidungen', 'view', 'Entscheidungen') +
     '</nav>' + (urgent ? glance : '') + upcomingPanel + (urgent ? '' : glance) + '</div>';
 }
 

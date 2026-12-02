@@ -74,6 +74,7 @@ export const sections = {
   },
   'Einkaufen': { icon: 'cart', noun: 'Einkaufsliste', description: 'Einkaufslisten erstellen und Artikel beim Einkaufen abhaken.', fields: [title('Name der Liste')] },
   'Scannen': { icon: 'camera', description: 'Fotos und Arbeitspläne in Termine oder Schichten umwandeln.' },
+  'Entscheidungen': { icon: 'tasks', description: 'Offene Vorschläge und Zusagen prüfen, bevor du etwas übernimmst.' },
   'Terminprüfung': { icon: 'mail', description: 'E-Mail-Termine automatisch erfassen und Vorschläge prüfen.' },
   'Gesundheitsdaten': { icon: 'activity', description: 'Tageswerte aus Apple Health und ihr Verlauf.' },
   'Posteingang': { icon: 'mail', description: 'Wichtige E-Mails und Anhänge in deinen Dossiers ablegen.' },

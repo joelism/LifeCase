@@ -1,6 +1,7 @@
 import { archive, findRecord, message, saveImportedMail, saveIntakeRecord, saveRecord, storeImportedOriginal, userError } from './backend.js';
 import { connection } from './connections-api.js';
 import { dailyData, decideSuggestion, setDailyRules } from './daily-api.js';
+import { buildDecisionInbox, exactMailEvent } from './decision-inbox-model.js';
 import { itemsOf } from './daily-views.js';
 import { closeDialog, errorAt, openDialog, openRecord } from './editor.js';
 import { icon } from './icons.js';
@@ -240,7 +241,8 @@ export function makeDaily(ctx, getAccounts) {
       '<div class="actions">' + button(scan.plan ? 'Schicht hinzufügen' : 'Termin hinzufügen', 'scan-add-line', '', 'plus') +
       (scan.plan ? '' : button('Frist hinzufügen','scan-add-deadline','','plus')) + '</div>' +
       (scan.file ? '<label class="check"><input type="checkbox" name="keepOriginal" checked> Foto im privaten Dokumentenspeicher ablegen</label>' : '') + failureBox;
-    const form = openDialog(scan.plan ? 'Schichten prüfen' : 'Dokument und Angaben prüfen', body, button('Abbrechen', 'close') + submit('In LifeCase speichern'), true).querySelector('form');
+    const form = openDialog(scan.plan ? 'Schichten prüfen' : 'Dokument und Angaben prüfen', body, button('Abbrechen', 'close') + (scan.plan ? '' : button('Später in Entscheidungen prüfen','scan-defer','','calendar')) +
+      submit('In LifeCase speichern'), true).querySelector('form');
     const rows = form.querySelector('#scan-rows');
     const add = (row = {}) => {
       if (rows.children.length >= 31) return;
@@ -289,6 +291,18 @@ export function makeDaily(ctx, getAccounts) {
         found.candidates.forEach(add);
       }
       if (control?.hasAttribute('data-scan-remove-line')) control.closest('fieldset').remove();
+      if (control?.hasAttribute('data-scan-defer')) {
+        const choices = [...rows.querySelectorAll('fieldset')].slice(0,8).map(card => ({
+          ...valuesOf(card), kind:card.dataset.scanKind, evidence:(card.dataset.evidence || '').slice(0,600),
+        }));
+        const save = form.querySelector('[type="submit"]');
+        if (control.disabled || save.disabled) return;
+        control.disabled = true;
+        save.disabled = true;
+        preserveScanDecision(scan, choices, Boolean(form.elements.keepOriginal?.checked), form.elements.caseId?.value || '')
+          .catch(error => { if (form.isConnected) errorAt(form,error); })
+          .finally(() => { if (form.isConnected) { control.disabled = false; save.disabled = false; } });
+      }
       showBreaks();
     });
     onSubmit(form, async fields => {
@@ -309,6 +323,28 @@ export function makeDaily(ctx, getAccounts) {
         throw userError('Dieses Dossier ist nicht mehr verfügbar. Wähle ein anderes Dossier.');
       await persistScan(scan, records, keepOriginal, caseId);
     });
+  }
+  async function preserveScanDecision(scan, items, keepOriginal, caseChoice) {
+    if (!items.length && !keepOriginal) throw userError('Füge eine Angabe hinzu oder lege das Original ab, bevor du den Scan zurückstellst.');
+    const epoch = ctx.epoch();
+    const hash = await sha256(scan.file || new Blob([JSON.stringify([items,scan.reference])]));
+    if (epoch !== ctx.epoch()) return;
+    const caseIds = caseChoice && caseChoice !== 'none' && ctx.rows().some(row=>row.id===caseChoice && isActive(row) && sectionOf(row)==='Fälle') ? [caseChoice] : [];
+    const notes = items.map(item => item.evidence).filter(Boolean).join('\n').slice(0,2400);
+    const record = await saveImportedMail({title:'Scan zur Prüfung · ' + (scan.file?.name || items[0]?.title || 'Dokument').slice(0,180),
+      kind:'Dokument', date:scan.reference, source:'Kamera-Scan', scanType:'document', externalKey:'scan-entscheidung:'+hash,
+      decisionState:'Fällig',pendingScan:items,caseIds,notes});
+    if (epoch !== ctx.epoch()) return;
+    if (record.fields.decisionState !== 'Fällig') throw userError('Dieser Scan wurde bereits geprüft.');
+    if (keepOriginal && scan.file) {
+      const item = await storeImportedOriginal(record, new File([scan.file],scan.file.name.slice(0,245) || 'Scan.jpg',{type:scan.file.type}));
+      if (epoch !== ctx.epoch()) return;
+      ctx.addFile(item);
+    }
+    ctx.addRecord(record);
+    closeDialog();
+    ctx.go('Entscheidungen');
+    ctx.notify('Der Scan liegt in Entscheidungen. Es wurde noch kein Termin eingetragen.');
   }
   async function persistScan(scan, records, keepOriginal, caseId) {
       const fingerprint = scan.file ? await sha256(scan.file) : await sha256(new Blob([JSON.stringify(records)]));
@@ -346,31 +382,90 @@ export function makeDaily(ctx, getAccounts) {
       if (saved) ctx.showCalendarDate(records[0].date, scan.plan ? 'Schicht' : '');
       else if (documentRow) openRecord(documentRow.id, ctx);
   }
+  const describeDecisionEvent = item => item.title + ' · ' + showDate(item.date) +
+    (item.time ? ' ' + item.time : '') + (item.endTime ? ' bis ' + item.endTime : '') + ' · ' + item.source;
+  const isReviewedLocalEvent = event => event.row && sectionOf(event.row) === 'Kalender';
+  const mailDecision = (item, update = {}) => buildDecisionInbox({
+    rows: ctx.rows(), external: ctx.externalEvents?.() || [],
+    suggestions: [{...item,details:{...item.details,...update}}],
+  }).mail[0];
   function openSuggestion(id, correctedTime = '') {
     const item = state.suggestions.find(row => row.id === id);
     if (!item) return false;
     const data = item.details;
     const time = clock.test(correctedTime) ? correctedTime : data.time;
     const endTime = time === data.time ? data.endTime : '';
-    const form = openDialog('Terminvorschlag prüfen', (data.reason ? '<p class="banner">' + esc(data.reason) + '</p>' : '') +
-      '<p class="mail-content">' + esc(data.evidence) + '</p><div class="form-grid">' + input('title', 'Titel', data.title, 'maxlength="250" required') +
+    const decision = mailDecision(item, {time,endTime});
+    if (!decision) return false;
+    const { matches, collisions } = decision;
+    const cancellation = /absage|abgesagt|storniert/i.test(data.reason || '');
+    const local = matches.filter(isReviewedLocalEvent);
+    const canSubmit = !cancellation && (!matches.length || local.length);
+    const eventRows = matches.map(event => '<li>' + esc(describeDecisionEvent(event)) + (!isReviewedLocalEvent(event) ?
+      '<span class="hint"> In dieser Quelle ändern.</span>' : '') + '</li>').join('');
+    const choose = local.length ? '<label class="input-wrap wide">Welchen bestehenden Termin ändern?<select name="targetId" required>' +
+      options([['','Bitte ausdrücklich wählen'],...local.map(event => [event.row.id,describeDecisionEvent(event)])],'') +
+      '</select></label><p class="hint wide">Nur der gewählte LifeCase-Termin wird aktualisiert. Es entsteht kein zweiter Eintrag.</p>' : '';
+    const comparison = (eventRows ? '<strong>Möglicherweise derselbe Termin</strong><ul>' + eventRows + '</ul>' : '') +
+      (collisions.length ? '<strong>Mögliche Überschneidung</strong><ul>' +
+        collisions.map(event => '<li>' + esc(describeDecisionEvent(event)) + '</li>').join('') + '</ul>' : '');
+    const editor = canSubmit ? '<div class="form-grid">' + choose + input('title', 'Titel', data.title, 'maxlength="250" required') +
       input('date', 'Datum', data.date, 'required', 'date') + input('time', 'Um', time, '', 'time') +
-      input('endTime', 'Bis', endTime, '', 'time') + input('location', 'Ort', data.location, 'maxlength="250"') + '</div>' + failureBox,
-      button('Verwerfen', 'suggestion-dismiss', item.id, 'close') + submit('Im Kalender speichern'), true).querySelector('form');
-    onSubmit(form, async fields => {
-      const record = { ...Object.fromEntries(fields), kind: 'Termin', status: 'Offen', intakeSource: item.provider,
-        intakeKey: item.intake_key, notes: data.evidence };
+      input('endTime', 'Bis', endTime, '', 'time') + input('location', 'Ort', data.location, 'maxlength="250"') + '</div>' :
+      '<p class="hint">LifeCase erstellt keinen Ersatztermin. Prüfe den bestehenden Eintrag direkt in seinem Kalender.</p>';
+    const form = openDialog('Terminvorschlag prüfen', (data.reason ? '<p class="banner">' + esc(data.reason) + '</p>' : '') +
+      '<p class="hint">Quelle: ' + esc(decision.source) + '</p><p class="mail-content">' + esc(data.evidence) + '</p>' +
+      comparison + editor + failureBox,
+      button('Vorschlag verwerfen', 'suggestion-dismiss', item.id, 'close') +
+      (canSubmit ? submit(local.length ? 'Bestehenden Termin bestätigen oder ändern' : 'Im Kalender speichern') :
+        button('Tag im Kalender öffnen', 'decision-day', data.date, 'calendar')), true).querySelector('form');
+    if (canSubmit) onSubmit(form, async fields => {
+      const { targetId = '', ...entered } = Object.fromEntries(fields);
+      const record = { ...entered, kind:'Termin', status:'Offen', intakeSource:item.provider, intakeKey:item.intake_key, notes:data.evidence };
       if (!record.title.trim() || !hasRealDate(record.date) || (record.endTime && (!record.time || record.endTime <= record.time))) {
         throw userError('Prüfe Titel, Datum und Uhrzeit.');
       }
       const epoch = ctx.epoch();
-      const updated = await saveIntakeRecord(record);
+      const current = mailDecision(item);
+      const appeared = mailDecision(item,{title:record.title,date:record.date,time:record.time,endTime:record.endTime});
+      const selected = local.find(event => event.row.id === targetId);
+      if (targetId && (!selected || !current.matches.some(e => e.row?.id === targetId && e.row.revision === selected.row.revision))) {
+        throw userError('Der Termin hat sich geändert. Öffne den Vorschlag erneut.');
+      }
+      if (!targetId && (current.matches.length || appeared.matches.length)) {
+        throw userError('Ein passender Termin existiert bereits. Prüfe zuerst, ob es derselbe Eintrag ist.');
+      }
+      let updated;
+      if (selected) {
+        if (!record.time) throw userError('Ergänze zuerst die bestätigte Uhrzeit aus der Mail.');
+        const unchanged = exactMailEvent(selected, record) &&
+          (!record.endTime || record.endTime === selected.endTime) &&
+          (!record.location || record.location === selected.row.fields.location);
+        if (!unchanged) {
+          const fields = selected.row.fields;
+          const sameDate = selected.date === record.date && selected.time === record.time;
+          const next = {...fields,date:record.date,time:record.time,
+            endTime:record.endTime || (sameDate ? fields.endTime || '' : ''),
+            endDate:sameDate && !record.endTime ? fields.endDate || '' : '',
+            ...(record.location ? {location:record.location} : {})};
+          if (record.notes && !String(fields.notes || '').includes(record.notes)) {
+            next.notes = [fields.notes,'Mailquelle (' + decision.source + '): ' + record.notes].filter(Boolean).join('\n\n').slice(0,24000);
+          }
+          updated = await saveRecord('Kalender',next,selected.row);
+        }
+      } else updated = await saveIntakeRecord(record);
       if (epoch !== ctx.epoch()) return;
-      ctx.addRecord(updated);
-      await decideSuggestion(item.id, 'accepted');
+      if (updated) ctx.addRecord(updated);
+      try { await decideSuggestion(item.id,'accepted'); }
+      catch (error) {
+        if (epoch === ctx.epoch()) await load(true);
+        if (updated) throw userError('Der Kalendereintrag wurde gespeichert. Der Mailvorschlag konnte nicht abgeschlossen werden. Prüfe die Vorschläge erneut.');
+        throw error;
+      }
       if (epoch !== ctx.epoch()) return;
       closeDialog();
-      ctx.notify('Termin im Kalender gespeichert.');
+      ctx.notify(selected ? (updated ? 'Bestehender Termin aktualisiert.' : 'Bestehender Termin bestätigt. Kein zweiter Eintrag erstellt.') :
+        'Termin im Kalender gespeichert.');
       await load(true);
     });
     return true;

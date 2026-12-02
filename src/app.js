@@ -1,3 +1,5 @@
+import { makeDecisionInbox } from './decision-inbox.js';
+import { makeFollowups } from './followups.js';
 import { providerReturnPage } from './provider-grant.js';
 import { isSleepPlanningTime, planSleep, sleepMorning, sleepMorningCanBeSaved, sleepMorningDate, sleepMorningUpdate, sleepPreferences, sleepProfileUpdate, validSleepPlan } from './sleep-plan.js';
 import { renderSleepPlan, sleepSettingsFields } from './sleep-views.js';
@@ -51,7 +53,7 @@ const ctx = {
   importAssistantMail: (mail,getFile) => connected.showMailImport(mail,getFile),
   openAssistantRecord: id => openRecord(id,ctx), returnToAssistant: () => assistant.open(),
   mailSuggestions: () => daily.state.suggestions,
-  async refreshMailSuggestions() { await daily.load(); return !daily.state.error; },
+  async refreshMailSuggestions(force = false) { await daily.load(force); return !daily.state.error; },
   reviewMailSuggestion: id => daily.click({ suggestion: id }),
   reviewMailReply: (id, time) => daily.reviewSuggestion(id, time),
   addRecord: row => { ++syncVersion; state.loading = false; state.rows = [row, ...state.rows.filter(item => item.id !== row.id)]; render(); },
@@ -60,6 +62,8 @@ const ctx = {
 };
 const connected = makeConnections(ctx);
 const daily = makeDaily(ctx, () => connected.state.accounts);
+const decisions = makeDecisionInbox(ctx);
+const followups = makeFollowups(ctx);
 const assistant = makeAssistant(ctx, () => connected.state.accounts);
 const drive = makeDrive(ctx, () => connected.state.accounts, () => connected.status(true));
 const planner = makePlanner(ctx);
@@ -119,6 +123,8 @@ function cleared() {
   state.menu = false;
   connected.reset();
   daily.reset();
+  decisions.reset();
+  followups.reset();
   assistant.reset();
   briefing.reset();
   lastSync = 0;
@@ -213,7 +219,7 @@ function mainView(sleep) {
     const snapshot = ready ? briefingSnapshot(state.rows, connected.state.events, suggestions) : null;
     if (snapshot) queueMicrotask(() => { if (state.verified && state.view === 'Übersicht') briefing.refresh(snapshot); });
     return dashboard(state.rows, state.loading, connected.state, {
-      name: profileName(state.session?.user), suggestions, briefing: snapshot ? briefing.view(snapshot) : '',
+      name: profileName(state.session?.user), suggestions, commitments: followups.summary(), briefing: snapshot ? briefing.view(snapshot) : '',
       sleep: sleep ? renderSleepPlan(sleep, connected.state.recentSleep) : '',
     });
   }
@@ -222,6 +228,7 @@ function mainView(sleep) {
   if (state.view === 'Scannen') return scanPage(state.rows);
   if (state.view === 'Google Drive') return drive.view();
   if (state.view === 'Erinnerungen') return reminderPage();
+  if (state.view === 'Entscheidungen') return decisions.view() + followups.view();
   if (state.view === 'Terminprüfung') return mailReview(daily.state, connected.state.accounts);
   if (state.view === 'Posteingang') return mailboxView(connected.state);
   if (state.view === 'Verbindungen') return connectionsView(connected.state);
@@ -255,8 +262,9 @@ function go(view, filter = '', focus = true) {
   connected.activate();
   refreshRecentSleep();
   if (view === 'Terminprüfung') daily.load(true);
+  if (view === 'Entscheidungen') { decisions.refresh(); followups.load(); }
   if (view === 'Google Drive') drive.activate();
-  if (view === 'Erinnerungen') refreshPush();
+  if (view === 'Erinnerungen') { refreshPush(); followups.load(); }
   if (focus) document.querySelector(view === 'Suche' ? '#search-query' : '#main')?.focus({ preventScroll: true });
 }
 function showCalendarDate(date, filter = '') {
@@ -276,6 +284,7 @@ async function sync(showNotice = false) {
   refreshRecentSleep();
   const epoch = state.epoch;
   daily.load(showNotice);
+  followups.load(showNotice);
   const revision = ++syncVersion;
   state.loading = true;
   try {
@@ -453,7 +462,12 @@ function reminderPage() {
   const canPush = pushSupported();
   const pushAction = canPush ? button(devicePush ? 'Push auf diesem Gerät deaktivieren' : 'Push auf diesem Gerät aktivieren',
     devicePush ? 'push-disable' : 'push-enable', '', 'bell', devicePush ? '' : 'primary') : '';
-  return heading('Erinnerungen', dateAction) + checkInPanel(appointmentCheckIns(state.rows)) + panel('Jetzt fällig', due.length ? due.map(item => recordRow(item.row, '', item)).join('') :
+  const commitments = followups.summary();
+  const count = commitments.due + commitments.overdue;
+  const followupAlert = count ? panel('Zusagen nachverfolgen','<div class="panel-body actions"><p>' +
+    esc((commitments.partial ? 'Mindestens ' : '') + count + (count === 1 ? ' offene Zusage ist fällig.' : ' offene Zusagen sind fällig.')) +
+    '</p>' + button('Zusagen prüfen','view','Entscheidungen','tasks') + '</div>') : '';
+  return heading('Erinnerungen', dateAction) + checkInPanel(appointmentCheckIns(state.rows)) + followupAlert + panel('Jetzt fällig', due.length ? due.map(item => recordRow(item.row, '', item)).join('') :
     empty('bell', 'Keine fälligen Erinnerungen')) +
     panel('Auf diesem Gerät', '<div class="panel-body settings-content"><p>' + (canPush ?
       'LifeCase meldet den Ablauf von Rezepten und Arztzeugnissen einen Kalendermonat vorher. Die Push-Nachricht zeigt keine Gesundheitsdetails.' :
@@ -535,7 +549,7 @@ document.addEventListener('click', async event => {
   if ('install' in action) { await installLifeCase(); return; }
   if ('close' in action) { closeDialog(); return; }
   if (!state.verified) return;
-  if (daily.click(action) || drive.handle(action) || planner.click(action) || connected.click(action)) return;
+  if (decisions.click(action) || followups.click(action) || daily.click(action) || drive.handle(action) || planner.click(action) || connected.click(action)) return;
   if ('view' in action) go(action.view);
   else if ('metric' in action) go(...action.metric.split('|'));
   else if ('reload' in action) { connected.activate(); if (['Übersicht', 'Kalender', 'Meine Woche'].includes(state.view)) connected.agenda(true); await sync(true); }

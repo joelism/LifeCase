@@ -351,8 +351,10 @@ function driveQueryText(text) {
   return text.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }
 
+const googleDocType = 'application/vnd.google-apps.document';
+
 export async function listDriveFiles(access, folder, query, cursor) {
-  const supported = "(mimeType = 'application/pdf' or mimeType contains 'image/' or mimeType = '" + folderType + "')";
+  const supported = "(mimeType = 'application/pdf' or mimeType contains 'image/' or mimeType = '" + googleDocType + "' or mimeType = '" + folderType + "')";
   const conditions = ["trashed = false", supported];
   if (query) conditions.push("name contains '" + driveQueryText(query) + "'");
   else conditions.push("'" + (folder || 'root') + "' in parents");
@@ -362,7 +364,8 @@ export async function listDriveFiles(access, folder, query, cursor) {
     spaces: 'drive',
   }), access);
   return { rows: (rows.files ?? []).map(item => ({
-    id: item.id, name: item.name, mime: item.mimeType, size: Number(item.size || 0),
+    id: item.id, name: item.name, mime: item.mimeType === googleDocType ? 'application/pdf' : item.mimeType,
+    nativeDoc: item.mimeType === googleDocType, size: Number(item.size || 0),
     date: item.modifiedTime, folder: item.mimeType === folderType, canDownload: item.capabilities?.canDownload !== false,
   })), next: rows.nextPageToken || '' };
 }
@@ -370,10 +373,13 @@ export async function listDriveFiles(access, folder, query, cursor) {
 export async function driveOriginal(access, id) {
   const url = driveApi + 'files/' + identity(id);
   const info = await getJson(withQuery(url, { fields: 'id,mimeType,size,trashed,capabilities(canDownload)' }), access);
-  if (info.trashed || !['application/pdf'].includes(info.mimeType) && !info.mimeType?.startsWith('image/')) {
-    throw new Failure(415, 'Wähle ein PDF oder Bild aus Drive.');
+  if (info.trashed || !['application/pdf', googleDocType].includes(info.mimeType) && !info.mimeType?.startsWith('image/')) {
+    throw new Failure(415, 'Wähle ein Google-Dokument, PDF oder Bild aus Drive.');
   }
   if (info.capabilities?.canDownload === false) throw new Failure(403, 'Google Drive erlaubt das Herunterladen dieser Datei nicht.');
+  if (info.mimeType === googleDocType) {
+    return readBinary(await providerRequest(withQuery(url + '/export', { mimeType: 'application/pdf' }), access), 10 * 1024 * 1024, '10 MB');
+  }
   if (Number(info.size) > 20 * 1024 * 1024) throw new Failure(413, 'Diese Originaldatei ist grösser als 20 MB.');
   return readBinary(await providerRequest(withQuery(url, { alt: 'media' }), access), 20 * 1024 * 1024, '20 MB');
 }

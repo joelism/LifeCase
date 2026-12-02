@@ -14,6 +14,7 @@
     "@supabase/supabase-js": "2.119.2",
     "fflate": "0.8.2",
     "jspdf": "4.2.1",
+    "pdfjs-dist": "6.5.438",
     "postal-mime": "2.4.3",
     "tesseract.js": "6.0.1"
   },

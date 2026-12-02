@@ -1,0 +1,137 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {join} from 'node:path';
+import {chromium,webkit} from 'playwright';
+
+const origin='https://joelism.github.io';
+const appUrl=origin+'/LifeCase/';
+const mailbox='example@example.org';
+const user={id:'10000000-0000-4000-8000-000000000001',email:mailbox,role:'authenticated',user_metadata:{},app_metadata:{}};
+const day = new Date(Date.now()+86400000).toLocaleDateString('sv-SE',{timeZone:'Europe/Zurich'});
+const person='20000000-0000-4000-8000-000000000002';
+function record(suffix, fields, section='Kalender') {
+  return {id:'80000000-0000-4000-8000-00000000000'+suffix,section,revision:1,created_at:day+'T08:00:00Z',updated_at:day+'T08:00:00Z',archived_at:null,fields};
+}
+
+async function fixture(t, external=false) {
+  const browser=process.env.LIFECASE_TEST_ENGINE==='webkit' ? await webkit.launch() : await chromium.launch({headless:true,executablePath:process.env.LIFECASE_TEST_BROWSER,args:['--no-sandbox']});
+  t.after(()=>browser.close());
+  const context=await browser.newContext({viewport:{width:1150,height:900},timezoneId:'Europe/Zurich',serviceWorkers:'block'});
+  const target=record(1,{title:'Standortgespräch',kind:'Termin',date:day,time:'18:00',endTime:'',notes:'Private Notiz',personIds:[person]});
+  const shift=record(2,{title:'Eigene Filialschicht',kind:'Schicht',date:day,time:'13:00',endTime:'17:00'});
+  const pending=record(3,{title:'Scan zur Prüfung',kind:'Dokument',decisionState:'Fällig',pendingScan:[{kind:'Frist',title:'Antwort',date:day,evidence:'Bitte bis zum Datum antworten.'}]},'Beweismittel');
+  const dossier=record(4,{title:'Berufliche Ausbildung'},'Fälle');
+  const rows=external?[shift,pending,dossier]:[target,shift,pending,dossier];
+  const mail={id:'40000000-0000-4000-8000-000000000001',provider:'microsoft',intake_key:'test',
+    details:{title:'AW: Standortgespräch',date:day,time:'15:00',reason:'Startzeit bitte prüfen',evidence:'Neu beginnen wir um 15.00 Uhr.'}};
+  let active=true;
+  const writes=[];
+  const json=(route,obj,status=200)=>route.fulfill({status,headers:{'Content-Type':'application/json; charset=utf-8','Access-Control-Allow-Origin':origin,'Access-Control-Allow-Headers':'*'},body:JSON.stringify(obj)});
+  const payload=Buffer.from(JSON.stringify({sub:user.id,aal:'aal2',exp:Math.round(Date.now()/1000)+3600})).toString('base64url');
+  const session={access_token:'eyJhbGciOiJub25lIn0.'+payload+'.fixture',refresh_token:'fixture-refresh',token_type:'bearer',expires_in:3600,user};
+  await context.route('**/*',async route=>{
+    const request=route.request(), url=new URL(request.url()), method=request.method();
+    if (method==='OPTIONS') return route.fulfill({status:204,headers:{'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Headers':request.headers()['access-control-request-headers']||'*','Access-Control-Allow-Methods':'GET, POST, PATCH, OPTIONS'}});
+    if (url.origin===origin) {
+      const path=url.pathname.replace(/^\/LifeCase\/?/,'') || 'index.html';
+      if (!/^(index\.html|app\.js|styles\.css|manifest\.webmanifest|icon-\d+\.png|site-assets\/[\w.-]+)$/.test(path)) return route.abort();
+      return route.fulfill({path:join('dist',path)});
+    }
+    if (url.hostname!=='gmulchykvjxkbpcfnspg.supabase.co') return route.abort();
+    if (url.pathname==='/auth/v1/token') return json(route,session);
+    if (url.pathname==='/auth/v1/user') return json(route,user);
+    if (url.pathname.endsWith('/lifecase_records')) {
+      if (method==='PATCH') {
+        const data=request.postDataJSON(), id=url.searchParams.get('id').slice(3);
+        assert.equal(url.searchParams.get('revision'),'eq.1');
+        writes.push({method,id,...data});
+        const row=rows.find(r=>r.id===id);
+        assert.ok(row);
+        Object.assign(row,data,{revision:2});
+        return json(route,[row]);
+      }
+      if (method==='POST') {
+        const data=request.postDataJSON();
+        writes.push({method,...data});
+        const row=record(5,data.fields,data.section);
+        rows.push(row);
+        return json(route,row);
+      }
+      const id=url.searchParams.get('id')?.slice(3);
+      return json(route,id?rows.find(r=>r.id===id):rows);
+    }
+    if (url.pathname.endsWith('/lifecase_appointment_suggestions')) {
+      if (method==='PATCH') {
+        assert.equal(request.postDataJSON().status,'accepted');
+        writes.push({method,id:mail.id,status:'accepted'});
+        active=false;
+        return json(route,[{id:mail.id}]);
+      }
+      return json(route,active?[mail]:[]);
+    }
+    if (url.pathname.endsWith('/lifecase-connect')) {
+      const {action}=request.postDataJSON();
+      if (action==='status') return json(route,{accounts:external?{microsoft:{connected:true,available:true,email:mailbox,accountRef:'only-test'}}:{},callback:''});
+      if (action==='calendar') return json(route,{events:external?[{id:'provider-event',provider:'microsoft',title:'Standortgespräch',date:day,endDate:day,time:'18:00',endTime:'18:30'}]:[]});
+      if (action==='assistant-briefing') return json(route,{action:'briefing',text:'Der Testtag',help:''});
+      if (action==='assistant-status') return json(route,{available:false});
+      return json(route,{});
+    }
+    if (url.pathname.startsWith('/rest/v1/')) return json(route,[]);
+    return route.abort();
+  });
+  const page=await context.newPage();
+  await page.goto(appUrl);
+  await page.locator('#login-form [name=email]').fill(mailbox);
+  await page.locator('#login-form [name=password]').fill('fixture-only-password');
+  await page.locator('#login-form [type=submit]').click();
+  await page.getByRole('navigation',{name:'Hauptnavigation'}).getByRole('button',{name:'Entscheidungen',exact:true}).click();
+  return {page,target,shift,pending,dossier,writes};
+}
+
+test('decision inbox keeps original appointment and shift visible; explicit save updates one existing event',async t=>{
+  const {page,target,writes}=await fixture(t);
+  const entry=page.locator('.decision-card').filter({hasText:'Standortgespräch'});
+  await entry.getByText('Neu beginnen wir um 15.00 Uhr.').waitFor();
+  await entry.getByText('Mögliche Überschneidung').waitFor();
+  assert.match(await entry.innerText(),/18:00/);
+  assert.match(await entry.innerText(),/Eigene Filialschicht/);
+  await entry.getByRole('button',{name:'Vorschlag und Quelle prüfen'}).click();
+  const dialog=page.locator('dialog form');
+  assert.equal(await dialog.locator('[name=targetId]').inputValue(),'');
+  assert.equal(writes.length,0);
+  await dialog.locator('[name=targetId]').selectOption(target.id);
+  await dialog.getByRole('button',{name:'Bestehenden Termin bestätigen oder ändern'}).click();
+  await page.getByText('Bestehender Termin aktualisiert.').waitFor();
+  assert.deepEqual(writes.map(x=>x.method),['PATCH','PATCH']);
+  assert.equal(writes[0].id,target.id);
+  assert.equal(writes[0].fields.time,'15:00');
+  assert.match(writes[0].fields.notes,/Private Notiz/);
+  assert.deepEqual(writes[0].fields.personIds,[person]);
+});
+
+test('provider calendar match is review-only; no duplicate local entry is available',async t=>{
+  const {page,writes}=await fixture(t,true);
+  const entry=page.locator('.decision-card').filter({hasText:'Standortgespräch'});
+  await entry.getByText('Outlook-Kalender').waitFor();
+  await entry.getByRole('button',{name:'Vorschlag und Quelle prüfen'}).click();
+  await page.getByText('LifeCase erstellt keinen Ersatztermin.',{exact:false}).waitFor();
+  assert.equal(await page.locator('dialog [type=submit]').count(),0);
+  assert.deepEqual(writes,[]);
+});
+
+test('deferred scan displays source, needs a case decision and saves only after review',async t=>{
+  const {page,pending,dossier,writes}=await fixture(t);
+  await page.getByRole('button',{name:'Scan prüfen',exact:true}).click();
+  const dialog=page.locator('dialog form');
+  await dialog.getByText('Bitte bis zum Datum antworten.').waitFor();
+  assert.equal(await dialog.locator('[name=caseId]').inputValue(),'');
+  assert.deepEqual(writes,[]);
+  await dialog.locator('[name=caseId]').selectOption(dossier.id);
+  await dialog.getByRole('button',{name:'Auswahl speichern'}).click();
+  await page.getByText('Scan geprüft; die ausgewählten Angaben wurden übernommen.').waitFor();
+  assert.deepEqual(writes.map(x=>x.method),['POST','PATCH']);
+  assert.deepEqual(writes[0].fields.caseIds,[dossier.id]);
+  assert.deepEqual(writes[0].fields.relatedIds,[pending.id]);
+  assert.equal(writes[1].fields.decisionState,'Erledigt');
+});
