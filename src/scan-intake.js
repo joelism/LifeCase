@@ -1,5 +1,6 @@
-import { readDates } from '../supabase/functions/lifecase-connect/appointment-intake.js';
+import { detectAppointments, readDates } from '../supabase/functions/lifecase-connect/appointment-intake.js';
 import { isActive, nameOf, sectionOf } from './model.js';
+import { expiryClauses, hasExpiryMarker } from './document-expiry.js';
 import { planCandidates } from './scan-layout.js';
 
 const fold = text => String(text ?? '').normalize('NFKD').replace(/\p{Diacritic}/gu,'').toLowerCase()
@@ -60,6 +61,49 @@ export function documentDeadlines(text, reference) {
     hits.push({kind:'Frist',title:'Frist aus Schreiben',date,time:'',endTime:'',evidence:line.slice(0,400)});
   }
   return [...new Map(hits.map(item=>[item.evidence,item])).values()].slice(0,8);
+}
+
+const calendarCue = /(?<!\p{L})(?:[\p{L}-]*termin|sprechstunde|besprechung|gespräch)\b/iu;
+const evidenceKey = line => line.trim().replace(/\s+/g,' ').slice(0,400);
+
+export function scanDocumentDates(pages, reference) {
+  const certain = [], separated = [], unresolved = [];
+  const cite = (line,page) => (page ? 'Seite ' + page + ': ' : '') + line.slice(0,460);
+  const parse = body => {
+    const deadlines = documentDeadlines(body,reference);
+    const keys = new Set(deadlines.map(item=>evidenceKey(item.evidence)));
+    const meetings = detectAppointments({body,reference,mode:'scan'})
+      .filter(item=>!item.evidence.split(' · ').some(line=>keys.has(evidenceKey(line))));
+    return [...deadlines,...meetings];
+  };
+  for (const {page,text} of pages) {
+    const lines = String(text ?? '').split('\n');
+    const regular = [];
+    for (const raw of lines) {
+      const line=raw.trim();
+      if (!hasExpiryMarker(line)) { regular.push(line); continue; }
+      for (const clause of expiryClauses(line)) {
+        if (hasExpiryMarker(clause)) {
+          if (readDates(clause,reference).length > 1 && (calendarCue.test(clause) || deadline.test(clause))) {
+            // Two dates without a clear boundary must not silently turn into a calendar entry.
+            unresolved.push(cite(line,page));
+          }
+          continue;
+        }
+        if (!calendarCue.test(clause) && !deadline.test(clause)) continue;
+        if (!deadline.test(clause) && readDates(clause,reference).length > 1) {
+          unresolved.push(cite(line,page));
+          continue;
+        }
+        for (const item of parse(clause)) separated.push({...item,evidence:cite(line,page)});
+      }
+    }
+    for (const item of parse(regular.join('\n'))) certain.push({...item,evidence:cite(item.evidence,page)});
+  }
+  const items = [...separated, ...certain];
+  const deadlines = items.filter(item=>item.kind === 'Frist');
+  const meetings = items.filter(item=>item.kind !== 'Frist');
+  return { candidates:[...deadlines,...meetings].slice(0,16), unresolved:[...new Set(unresolved)].slice(0,4) };
 }
 
 export function scanDossiers(rows, text, filename = '') {

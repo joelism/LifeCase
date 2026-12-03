@@ -9,8 +9,7 @@ import { closeDialog, errorAt, openDialog, openRecord } from './editor.js';
 import { icon } from './icons.js';
 import { isActive, MAX_FILE, nameOf, sectionOf, sha256, shiftDate, showDate, today } from './model.js';
 import { button, esc, options } from './ui.js';
-import { detectAppointments } from '../supabase/functions/lifecase-connect/appointment-intake.js';
-import { documentDeadlines, scanDossiers, scanPlanMode, scanShifts } from './scan-intake.js';
+import { scanDocumentDates, scanDossiers, scanPlanMode, scanShifts } from './scan-intake.js';
 import { lunchLabel, shiftWorkdays } from './workday.js';
 
 const initial = () => ({ listId: '', showDone: false, rules: null, runs: [], suggestions: [], error: '', loading: false, checking: false });
@@ -248,14 +247,12 @@ export function makeDaily(ctx, getAccounts) {
       const expiry = documentExpiry(pdfText?.pages ?? [{text:result.text}], {
         filename:file?.name, reference:base, coverage:pdfText?.coverage,
       });
-      const expiryLines = new Set(expiry?.lines.map(line=>line.slice(0,400)));
-      const deadlines = documentDeadlines(result.text, base);
-      const lineSet = new Set(deadlines.map(d=>d.evidence));
-      const candidates = [...deadlines, ...detectAppointments({ body:result.text, mode:'scan', reference:base })
-        .filter(item => !item.evidence.split(' · ').some(line => lineSet.has(line.slice(0,400)) || expiryLines.has(line.slice(0,400))))].slice(0,16);
-      const other = () => showScanReview({ plan:false, file, reference, candidates, warned, epoch, result, expiry,
+      const {candidates,unresolved} = scanDocumentDates(pdfText?.pages ?? [{text:result.text}],base);
+      const other = (saved) => showScanReview({ plan:false, file:saved ? null : file, sourceFile:file, sourceRow:saved,
+        reference, candidates, unresolved, warned, epoch, result, expiry,
         dossier:scanDossiers(ctx.rows(), result.text, file?.name) });
-      if (expiry) reviewDocumentExpiry(expiry,{file,ctx,other});
+      if (expiry) reviewDocumentExpiry(expiry,{file,ctx,other:()=>other(),hasOther:candidates.length > 0 || unresolved.length > 0,
+        afterSave:candidates.length || unresolved.length ? other : undefined});
       else await other();
     });
   }
@@ -269,7 +266,10 @@ export function makeDaily(ctx, getAccounts) {
           .map(row=>[row.id,nameOf(row)])], details.suggested) + '</select></label>' : '';
     const who = scan.needsIdentity ? '<div class="form-grid">' + input('scanEmployee','Dein Name im Arbeitsplan',scan.employee || ctx.name(),
       'maxlength="80"') + button('Meine Zeile suchen','scan-find-employee','','search') + '</div>' : '';
-    const body = (scan.warned ? '<p class="banner">' + esc(scan.warned) + '</p>' : '') +
+    const sourceQuestions = scan.unresolved?.length ? '<p class="banner">Gehört eines dieser Daten zu einem Termin oder einer Frist? Bitte prüfe die Textstelle und füge den Eintrag von Hand hinzu.</p>' +
+      scan.unresolved.map(line=>'<blockquote class="mail-content">' + esc(line) + '</blockquote>').join('') : '';
+    const body = (scan.sourceRow ? '<p class="hint">Das Ablaufdatum ist gespeichert. Termine und Fristen übernimmst du hier separat.</p>' : '') +
+      sourceQuestions + (scan.warned ? '<p class="banner">' + esc(scan.warned) + '</p>' : '') +
       '<p>' + (scan.candidates.length ? 'Prüfe die erkannten Angaben und entferne Einträge, die du nicht übernehmen möchtest.' :
         'Es wurden keine eindeutigen Angaben erkannt. Du kannst einen Eintrag ergänzen oder die Originaldatei ablegen.') + '</p>' +
       input('location', scan.plan ? 'Filiale / Ort' : 'Ort', scan.candidates.find(row => row.location)?.location ?? '', 'maxlength="120"') +
@@ -277,7 +277,7 @@ export function makeDaily(ctx, getAccounts) {
       '<div class="actions">' + button(scan.plan ? 'Schicht hinzufügen' : 'Termin hinzufügen', 'scan-add-line', '', 'plus') +
       (scan.plan ? '' : button('Frist hinzufügen','scan-add-deadline','','plus')) + '</div>' +
       (scan.file ? '<label class="check"><input type="checkbox" name="keepOriginal" checked> Original im privaten Dokumentenspeicher ablegen</label>' : '') + failureBox;
-    const form = openDialog(scan.plan ? 'Schichten prüfen' : 'Dokument und Angaben prüfen', body, button('Abbrechen', 'close') + (scan.plan ? '' : button('Später in Entscheidungen prüfen','scan-defer','','calendar')) +
+    const form = openDialog(scan.plan ? 'Schichten prüfen' : 'Dokument und Angaben prüfen', body, button('Abbrechen', 'close') + (scan.plan || scan.sourceRow ? '' : button('Später in Entscheidungen prüfen','scan-defer','','calendar')) +
       submit('In LifeCase speichern'), true).querySelector('form');
     const rows = form.querySelector('#scan-rows');
     const add = (row = {}) => {
@@ -376,7 +376,7 @@ export function makeDaily(ctx, getAccounts) {
         const endDate = endTime && endTime < time ? shiftDate(date, 1) : '';
         return { title, date, time, endTime, endDate, location, kind:card.dataset.scanKind, status:'Offen', notes:card.dataset.evidence || '' };
       });
-      if (!records.length && !keepOriginal) throw userError('Füge einen Eintrag hinzu oder lege das Foto ab.');
+      if (!records.length && !keepOriginal) throw userError('Füge einen Eintrag hinzu oder lege das Original ab.');
       const caseId = String(fields.get('caseId') ?? '').replace(/^none$/,'');
       if (caseId && !ctx.rows().some(row=>row.id===caseId && isActive(row) && sectionOf(row)==='Fälle'))
         throw userError('Dieses Dossier ist nicht mehr verfügbar. Wähle ein anderes Dossier.');
@@ -419,7 +419,7 @@ export function makeDaily(ctx, getAccounts) {
   async function preserveScanDecision(scan, items, keepOriginal, caseChoice) {
     if (!items.length && !keepOriginal) throw userError('Füge eine Angabe hinzu oder lege das Original ab, bevor du den Scan zurückstellst.');
     const epoch = ctx.epoch();
-    const hash = await sha256(scan.file || new Blob([JSON.stringify([items,scan.reference])]));
+    const hash = await sha256(scan.sourceFile || scan.file || new Blob([JSON.stringify([items,scan.reference])]));
     if (epoch !== ctx.epoch()) return;
     const caseIds = caseChoice && caseChoice !== 'none' && ctx.rows().some(row=>row.id===caseChoice && isActive(row) && sectionOf(row)==='Fälle') ? [caseChoice] : [];
     const notes = items.map(item => item.evidence).filter(Boolean).join('\n').slice(0,2400);
@@ -439,9 +439,9 @@ export function makeDaily(ctx, getAccounts) {
     ctx.notify('Der Scan liegt in Entscheidungen. Es wurde noch kein Termin eingetragen.');
   }
   async function persistScan(scan, records, keepOriginal, caseId, replacements = []) {
-      const fingerprint = scan.file ? await sha256(scan.file) : await sha256(new Blob([JSON.stringify(records)]));
+      const fingerprint = (scan.sourceFile || scan.file) ? await sha256(scan.sourceFile || scan.file) : await sha256(new Blob([JSON.stringify(records)]));
       if (scan.epoch !== ctx.epoch()) return;
-      let documentRow;
+      let documentRow = scan.sourceRow;
       if (keepOriginal) {
         documentRow = await saveImportedMail({ title: (scan.plan ? 'Arbeitsplan · ' : 'Dokument · ') + scan.file.name.slice(0, 180),
           kind: 'Dokument', date: scan.reference, source: scan.plan ? 'Arbeitsplan' : 'Kamera-Scan', scanType: scan.plan ? 'plan' : 'document',
@@ -481,7 +481,7 @@ export function makeDaily(ctx, getAccounts) {
       }
       closeDialog();
       ctx.notify(!records.length && replacements.length === 1 ? 'Bestehende Schicht aktualisiert.' :
-        saved ? (saved === 1 ? 'Ein Eintrag wurde' : saved + ' Einträge wurden') + ' im Kalender gespeichert.' : 'Foto im privaten Dokumentenspeicher abgelegt.');
+        saved ? (saved === 1 ? 'Ein Eintrag wurde' : saved + ' Einträge wurden') + ' im Kalender gespeichert.' : 'Original im privaten Dokumentenspeicher abgelegt.');
       if (saved) ctx.showCalendarDate(records[0]?.date || replacements[0].next.date, scan.plan ? 'Schicht' : '');
       else if (documentRow) openRecord(documentRow.id, ctx);
   }

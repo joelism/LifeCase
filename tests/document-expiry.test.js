@@ -28,3 +28,8 @@ test('conflicting, yearless, negated and incompletely read expiries are not pref
   assert.equal(guess.date,'');
   assert.equal(guess.incomplete,true);
 });
+
+test('expiry alternatives are checked within an explicitly separate clause', () => {
+  assert.equal(documentExpiry([{text:'Gültig bis 31.01.2027; Termin am 15.01.2027 oder 16.01.2027.'}]).date,'2027-01-31');
+  assert.equal(documentExpiry([{text:'Gültig bis 31.01.2027 Termin am 15.01.2027.'}]).date,'');
+});

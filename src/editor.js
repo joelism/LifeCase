@@ -141,7 +141,8 @@ export function editRecord(section, row, ctx, initial = {}, intake = {}) {
       if (epoch !== ctx.epoch()) return;
       if (failures) await ctx.sync(false);
       ctx.notify(failures ? 'Eintrag gespeichert. ' + failures + ' Datei-Upload(s) konnten nicht abgeschlossen werden.' : 'Eintrag gespeichert.');
-      openRecord(saved.id, ctx);
+      if (!failures && intake.afterSave) await intake.afterSave(saved);
+      else openRecord(saved.id, ctx);
     });
   });
 }

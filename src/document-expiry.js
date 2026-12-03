@@ -3,20 +3,24 @@ import { readDates } from '../supabase/functions/lifecase-connect/appointment-in
 const expiryMarker = /\b(?:g[üu]ltig\s+bis(?:\s+(?:einschliesslich|einschließlich|zum|am))?|g[üu]ltigkeitsende|ablaufdatum)\s*[:–-]?\s*/giu;
 const typeCertificate = /(?<!\p{L})(?:arztzeugnis|ärztliche(?:[snr])?\s+(?:bescheinigung|attest)|arbeitsunfähigkeitsbescheinigung)\b/iu;
 const typePrescription = /(?<!\p{L})(?:arztrezept|dauerrezept|rezept|ärztliche\s+verordnung)\b/iu;
+// Explicit form separators preserve dots inside Swiss dates and leave ambiguous prose together.
+export const expiryClauses = line => String(line ?? '').split(/\s*[;|]\s*/u).map(x=>x.trim()).filter(Boolean);
+export const hasExpiryMarker = value => [...String(value ?? '').matchAll(expiryMarker)].length > 0;
+
 const uncertain = /\b(?:nicht|ungültig|ersetzt|widerrufen|gegenstandslos|voraussichtlich|oder|entwurf)\b/iu;
 
 export function documentExpiry(pages, { filename = '', reference, coverage } = {}) {
-  const lines = [];
   const matches = [];
   for (const { page, text } of pages) {
     for (const raw of String(text ?? '').split('\n')) {
       const line = raw.trim();
-      for (const marker of line.matchAll(expiryMarker)) {
-        const tail = line.slice(marker.index + marker[0].length);
-        const hit = readDates(tail, reference).find(item => item.index === 0 && item.explicitYear);
-        matches.push({ page, evidence: line.slice(Math.max(0, marker.index - 100), marker.index + marker[0].length + 120),
-          date: hit && !uncertain.test(line) ? hit.date : '' });
-        lines.push(line);
+      for (const clause of expiryClauses(line)) for (const marker of clause.matchAll(expiryMarker)) {
+        const tail = clause.slice(marker.index + marker[0].length);
+        const dates = readDates(tail, reference);
+        const [hit] = dates;
+        const offset = line.indexOf(clause) + marker.index;
+        matches.push({ page, evidence: line.slice(Math.max(0, offset - 100), offset + marker[0].length + 260),
+          date: dates.length === 1 && hit.index === 0 && hit.explicitYear && !uncertain.test(clause) ? hit.date : '' });
       }
     }
   }
@@ -29,7 +33,7 @@ export function documentExpiry(pages, { filename = '', reference, coverage } = {
   const dates = new Set(matches.map(hit => hit.date));
   return { section: cert !== rx ? cert ? 'Arztzeugnisse' : 'Rezepte' : '',
     date: !incomplete && dates.size === 1 ? matches[0].date : '',
-    evidence: matches.slice(0,8), lines, incomplete: Boolean(incomplete) };
+    evidence: matches.slice(0,8), incomplete: Boolean(incomplete) };
 }
 
 export async function selectedPdfText(file) {
