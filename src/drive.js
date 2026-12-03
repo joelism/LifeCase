@@ -7,7 +7,8 @@ import { isActive, nameOf, sectionOf, sha256, showDate, today } from './model.js
 import { button, empty, esc, options, tag } from './ui.js';
 import { heading, panel } from './views.js';
 
-const initial = () => ({ stack: [], rows: [], query: '', next: '', loading: false, loaded: false, error: '' });
+const initial = () => ({ stack: [], rows: [], query: '', scope: 'folder', next: '', loading: false, loaded: false, error: '' });
+const filenameKey = name => String(name ?? '').normalize('NFKC').toLocaleLowerCase('de-CH');
 const acceptedSections = ['Fälle','Arztzeugnisse','Rezepte','Beweismittel','Gesundheit'];
 
 export function makeDrive(ctx, accounts, updateAccounts) {
@@ -23,8 +24,9 @@ export function makeDrive(ctx, accounts, updateAccounts) {
     state.error = '';
     update();
     try {
-      const response = await connection('drive-list', { provider: 'drive', folder: state.stack.at(-1)?.id || '',
-        query: state.query, cursor: append ? state.next : '' });
+      const wholeDrive = state.scope === 'drive' && !!state.query;
+      const response = await connection('drive-list', { provider: 'drive', folder: wholeDrive ? '' : state.stack.at(-1)?.id || '',
+        query: wholeDrive ? state.query : '', cursor: append ? state.next : '' });
       if (serial !== sequence) return;
       state.rows = append ? [...state.rows, ...response.rows.filter(row => !state.rows.some(original => original.id === row.id))] : response.rows;
       state.next = response.next;
@@ -52,7 +54,7 @@ export function makeDrive(ctx, accounts, updateAccounts) {
     const stateText = info?.connected ? 'Verbunden' : info?.available ? 'Nicht verbunden' : loading ? 'Status wird geladen' : 'Nicht eingerichtet';
     const card = '<section class="panel document-drive-connection"><div class="document-file-intro"><span class="tile-icon">' + icon('folder',20) +
       '</span><div><span class="document-eyebrow">Direkte Verbindung</span><h2>Google Drive durchsuchen</h2>' +
-      '<p>' + (info?.connected ? 'Ordner durchsuchen oder nach Namen suchen. LifeCase liest nur die Datei, die du auswählst.' :
+      '<p>' + (info?.connected ? 'LifeCase durchsucht Dateinamen. Dateiinhalt wird erst gelesen, wenn du eine Datei zum Prüfen oder Importieren auswählst.' :
         info?.available ? 'Verbinde Google, um Google-Dokumente, PDFs und Bilder direkt auszuwählen.' :
         loading ? 'LifeCase prüft, ob Google Drive verbunden werden kann.' :
         'Die direkte Verbindung ist noch nicht eingerichtet. Du kannst stattdessen einzelne Dateien öffnen.') +
@@ -60,19 +62,27 @@ export function makeDrive(ctx, accounts, updateAccounts) {
       (info?.connected ? button('Drive trennen','drive-disconnect','','close') : info?.available ?
         button('Mit Google verbinden','connect','drive','link','primary') : '') + '</div></section>';
     if (!info?.connected) return title + '<div class="document-page document-drive-page">' + card + localPicker() + '</div>';
-    const files = state.rows.map(file => '<button type="button" class="row drive-row" data-drive-open="' + esc(file.id) + '">' +
+    const localFilter = state.scope === 'folder' && state.query;
+    const visible = localFilter ? state.rows.filter(file => filenameKey(file.name).includes(filenameKey(state.query))) : state.rows;
+    const files = visible.map(file => '<button type="button" class="row drive-row" data-drive-open="' + esc(file.id) + '">' +
       '<span class="tile-icon">' + icon(file.folder ? 'folder' : 'file', 18) + '</span><span class="row-info"><span class="row-title">' +
       esc(file.name) + '</span><span class="row-sub">' + esc(file.folder ? 'Ordner' : [showDate(file.date), file.size ? new Intl.NumberFormat('de-CH', { maximumFractionDigits: 1 }).format(file.size / 1024 / 1024) + ' MB' : ''].filter(Boolean).join(' · ')) +
       '</span></span>' + icon('right', 16) + '</button>').join('');
     const crumbs = state.stack.length ? state.stack.map(item => item.name).join(' / ') : 'Meine Ablage';
     return title + '<div class="document-page document-drive-page">' + card + '<section class="panel document-drive-browser">' +
       '<form class="document-drive-search" id="drive-search"><label class="input-wrap wide">Dateiname suchen<input name="query" type="search" maxlength="160" value="' +
-      esc(state.query) + '" placeholder="z. B. Arztzeugnis"></label><button class="button primary" type="submit">' + icon('search',17) + 'Suchen</button></form>' +
+      esc(state.query) + '" placeholder="z. B. Arztzeugnis"></label><label class="input-wrap">Suchbereich<select name="scope">' +
+      options([['folder','Im aktuellen Ordner (Teil des Namens)'],['drive','In ganz Drive (Namensanfang)']],state.scope) +
+      '</select></label><button class="button primary" type="submit">' + icon('search',17) + 'Suchen</button></form>' +
       (state.error ? '<p class="banner" role="alert">' + esc(state.error) + '</p>' : '') +
-      '<div class="panel-head document-drive-folder"><h3>' + esc(state.query ? 'Suchergebnisse' : crumbs) + '</h3>' +
+      '<div class="panel-head document-drive-folder"><h3>' + esc(state.query ?
+        (state.scope === 'drive' ? 'Suchergebnisse in ganz Drive' : 'Treffer in «' + crumbs + '»') : crumbs) + '</h3>' +
       (state.loading ? tag('Lädt …') : state.stack.length || state.query ? button('Zurück','drive-up','','left') : '') +
-      '</div><div aria-busy="' + state.loading + '">' + (files || empty('folder',state.loading ? 'Dateien werden geladen …' : 'Keine Google-Dokumente, Bilder oder PDFs')) + '</div>' +
-      (state.next && !state.loading ? '<div class="mail-more">' + button('Mehr laden','drive-more','','plus') + '</div>' : '') + '</section>' + localPicker(true) + '</div>';
+      '</div><div aria-busy="' + state.loading + '">' + (files || empty('folder',state.loading ? 'Dateien werden geladen …' :
+        state.query ? (state.next ? 'Noch kein Treffer unter den geladenen Dateien' : 'Keine passenden Dateinamen gefunden') :
+          'Keine Google-Dokumente, Bilder oder PDFs')) + '</div>' +
+      (state.next && !state.loading ? '<div class="mail-more">' +
+        button(localFilter ? 'Weitere Dateien im Ordner prüfen' : 'Mehr laden','drive-more','','plus') + '</div>' : '') + '</section>' + localPicker(true) + '</div>';
   }
   function fileActions(file) {
     if (!file || file.folder) return;
@@ -129,7 +139,7 @@ export function makeDrive(ctx, accounts, updateAccounts) {
     if ('driveOpen' in data) {
       const selected = state.rows.find(row => row.id === data.driveOpen);
       if (!selected) return;
-      if (selected.folder) { state.stack.push(selected); state.rows = []; state.query = ''; await load(); }
+      if (selected.folder) { state.stack.push(selected); state.rows = []; state.next = ''; state.query = ''; state.scope = 'folder'; await load(); }
       else fileActions(selected);
     } else if ('driveImportSelected' in data) {
       if (chosenFile?.id===data.driveImportSelected) importFile(chosenFile);
@@ -138,9 +148,16 @@ export function makeDrive(ctx, accounts, updateAccounts) {
       const source=chosenFile.local ? localEvidence(chosenFile.local) : driveEvidence(chosenFile);
       if (source) openDocumentQuestion(ctx,[source],{scope:chosenFile.local?'Ausgewählte Datei':'Ausgewählte Datei aus Google Drive'});
     } else if ('driveUp' in data) {
-      if (state.query) state.query = '';
-      else state.stack.pop();
+      if (state.query && state.scope === 'folder') {
+        state.query = '';
+        update();
+        return;
+      }
+      if (!state.query) state.stack.pop();
+      state.query = '';
+      state.scope = 'folder';
       state.rows = [];
+      state.next = '';
       await load();
     } else if ('driveMore' in data) await load(true);
     else if ('driveDisconnect' in data) {
@@ -171,8 +188,15 @@ export function makeDrive(ctx, accounts, updateAccounts) {
     }
     if (event.target.id !== 'drive-search') return;
     event.preventDefault();
-    state.query = String(new FormData(event.target).get('query') ?? '').trim();
+    const data = new FormData(event.target);
+    const query = String(data.get('query') ?? '').trim().slice(0,160);
+    const scope = query && data.get('scope') === 'drive' ? 'drive' : 'folder';
+    const reuseFolder = scope === 'folder' && state.scope === 'folder' && state.loaded && !state.error;
+    state.query = query;
+    state.scope = scope;
+    if (reuseFolder) { update(); return; }
     state.rows = [];
+    state.next = '';
     load();
   }
   return { view, activate, reset, handle, submit, importFile };

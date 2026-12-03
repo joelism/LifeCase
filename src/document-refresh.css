@@ -20,7 +20,8 @@
 .document-file-intro h2{font-size:clamp(18px,2.5vw,23px)}
 .document-drive-actions{display:flex;align-items:center;flex-wrap:wrap;gap:9px}
 .document-file-form,.document-drive-search{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:end}
-.document-drive-search{padding:16px}
+.document-drive-search{padding:16px;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) auto}
+.document-drive-search select{width:100%;min-width:0}
 .document-drive-browser>.banner{margin:0 16px 14px}
 .document-drive-folder{border-top:1px solid var(--line)}
 .document-drive-folder h3{font-size:16px;overflow-wrap:anywhere}
@@ -38,6 +39,10 @@
 @media(min-width:840px){
  .document-drive-connection{grid-template-columns:minmax(0,1fr) auto;align-items:center}
  .document-drive-actions{justify-content:flex-end}
+}
+@media(max-width:620px){
+ .document-drive-search{grid-template-columns:minmax(0,1fr) auto}
+ .document-drive-search .input-wrap.wide{grid-column:1/-1}
 }
 @media(max-width:560px){
  .document-page{gap:14px}

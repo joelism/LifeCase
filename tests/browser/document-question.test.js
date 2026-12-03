@@ -34,7 +34,7 @@ before(async()=>{
 });
 after(async()=>await browser?.close());
 
-async function fixture(t,drive=false,stored=[]) {
+async function fixture(t,drive=false,stored=[],driveList=null) {
   const context=await browser.newContext({viewport:{width:390,height:844},timezoneId:'Europe/Zurich',serviceWorkers:'block'});
   t.after(()=>context.close());
   const calls=[];
@@ -65,7 +65,7 @@ async function fixture(t,drive=false,stored=[]) {
       case 'status': return json(route,{accounts:{drive:{connected:drive,available:drive}}});
       case 'assistant-status': return json(route,{available:false});
       case 'assistant-briefing': return json(route,{action:'briefing',text:'Fixture',help:''});
-      case 'drive-list': return json(route,{rows:[{id:'synthetic_pdf_id',name:'Testbrief.pdf',mime:'application/pdf',size:pdfBytes.length,date:'2026-12-02',folder:false,canDownload:true}],next:''});
+      case 'drive-list': return json(route,driveList ? driveList(request) : {rows:[{id:'synthetic_pdf_id',name:'Testbrief.pdf',mime:'application/pdf',size:pdfBytes.length,date:'2026-12-02',folder:false,canDownload:true}],next:''});
       case 'drive-file': return route.fulfill({headers,contentType:'application/pdf',body:pdfBytes});
       default: return json(route,{});
     }
@@ -181,4 +181,41 @@ test('document questions reject another topic, show a withdrawal, and download t
     f.page.locator('article').filter({hasText:'Korrektur.pdf · Seite 1'}).getByRole('button',{name:'Originaldatei laden'}).click()]);
   assert.equal(download.suggestedFilename(),'Korrektur.pdf');
   assert.deepEqual(f.calls.slice(before).filter(call=>call.action==='private-file').map(call=>call.path),['correction.pdf']);
+});
+
+test('folder search finds a date-first filename without widening scope or reading files',async t=>{
+  const entry=(id,name,folder=false)=>({id,name,mime:folder?'application/vnd.google-apps.folder':'application/pdf',
+    size:200,date:'2026-12-03',folder,canDownload:true});
+  const f=await fixture(t,true,[],request=>{
+    if (request.query) return {rows:[entry('else','Arztzeugnis aus anderem Ordner.pdf')],next:''};
+    if (!request.folder) return {rows:[entry('scans','Meine Scans',true)],next:''};
+    if (!request.cursor) return {rows:[entry('first','2026-12-01_Umschlag.pdf')],next:'second-page'};
+    return {rows:[entry('second','2026-12-03_Arztzeugnis.pdf')],next:''};
+  });
+  const {page}=f;
+  await page.setViewportSize({width:320,height:740});
+  await f.go('Google Drive');
+  await page.getByRole('button',{name:/Meine Scans/}).click();
+  await page.getByText('2026-12-01_Umschlag.pdf',{exact:true}).waitFor();
+  const search=async text=>{
+    await page.getByLabel('Dateiname suchen').fill(text);
+    await page.getByRole('button',{name:'Suchen',exact:true}).click();
+  };
+  await search('arztzeugnis');
+  await page.getByText('Noch kein Treffer unter den geladenen Dateien',{exact:true}).waitFor();
+  assert.equal(f.calls.filter(c=>c.action==='drive-list').length,2);
+  await page.getByRole('button',{name:'Weitere Dateien im Ordner prüfen'}).click();
+  await page.getByText('2026-12-03_Arztzeugnis.pdf',{exact:true}).waitFor();
+  assert.equal(await page.getByText('2026-12-01_Umschlag.pdf',{exact:true}).count(),0);
+  assert.deepEqual(f.calls.filter(c=>c.action==='drive-list').slice(1).map(c=>[c.folder,c.query,c.cursor]),
+    [['scans','',''],['scans','','second-page']]);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await page.getByLabel('Suchbereich').selectOption('drive');
+  await search('Arztzeugnis');
+  await page.getByText('Arztzeugnis aus anderem Ordner.pdf',{exact:true}).waitFor();
+  assert.deepEqual(f.calls.filter(c=>c.action==='drive-list').map(c=>[c.folder,c.query,c.cursor]).at(-1),['','Arztzeugnis','']);
+  await page.getByRole('button',{name:'Zurück',exact:true}).click();
+  await page.getByText('2026-12-01_Umschlag.pdf',{exact:true}).waitFor();
+  assert.deepEqual(f.calls.filter(c=>c.action==='drive-list').map(c=>[c.folder,c.query,c.cursor]).at(-1),['scans','','']);
+  assert.ok(f.calls.every(c=>c.action!=='drive-file'&&c.action!=='assistant-reading'));
 });
