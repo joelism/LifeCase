@@ -1,9 +1,9 @@
-import { db, downloadBlob, get, userError } from './backend.js';
+import { db, downloadBlob, downloadOriginal, get, userError } from './backend.js';
 import { connection } from './connections-api.js';
 import { errorAt, openDialog } from './editor.js';
 import { BUCKET, sha256 } from './model.js';
 import { button, esc } from './ui.js';
-import { canReadEvidence, evidenceLimit, matchEvidence } from './document-evidence.js';
+import { canReadEvidence, evidenceLimit, analyzeEvidence } from './document-evidence.js';
 
 export function driveEvidence(file) {
   if (!file?.id || file.folder || !canReadEvidence(file.mime,file.name)) return null;
@@ -71,13 +71,18 @@ export function openDocumentQuestion(ctx, sources, { question = '', scope = '' }
       }
     }
     if (ctx.epoch()!==epoch || !form.isConnected) return;
-    const matches=matchEvidence(loaded,question);
+    const {matches,notice}=analyzeEvidence(loaded,question);
+    const summary=notice==='withdrawal' ?
+      'Eine Quelle nennt eine mögliche Aufhebung. Aus diesen Belegen allein kann ich keine gültige Frist bestätigen.' :
+      notice==='conflict' ? 'Die Quellen nennen unterschiedliche Daten. Welche Frist gilt, ist nicht eindeutig.' :
+      'Passende Stellen aus den geprüften Quellen:';
     result.innerHTML='<div class="document-evidence-hits">'+ (matches.length?
-      '<p><strong>Das steht in den geprüften Quellen:</strong></p>'+matches.map(item=>{
+      '<p><strong>'+esc(summary)+'</strong></p>'+matches.map(item=>{
         const url=item.source.drive && driveUrl(item.source.drive.id);
         return '<article><p><strong>'+esc(item.source.label+(item.page?' · Seite '+item.page:''))+'</strong></p>'+
           '<blockquote class="mail-content">«'+esc(item.quote)+'»</blockquote>'+
-          (item.source.recordId?button('Quelle öffnen','open',item.source.recordId,'file'):
+          (item.source.file?button('Originaldatei laden','evidence-file',item.source.id,'download'):
+            item.source.recordId?button('Quelle öffnen','open',item.source.recordId,'file'):
             url?'<a class="button" target="_blank" rel="noopener noreferrer" href="'+esc(url)+'">In Google Drive öffnen</a>':
             item.source.local?'<button type="button" class="button" data-evidence-local>Datei öffnen</button>':'')+
           '</article>';
@@ -87,7 +92,17 @@ export function openDocumentQuestion(ctx, sources, { question = '', scope = '' }
       (loaded.some(item=>item.limited)?'<p class="hint">Bei langen PDFs wurden nur die ersten 25 Seiten durchsucht.</p>':'')+'</div>';
   }
 
-  form.addEventListener('click',event=>{
+  form.addEventListener('click',async event=>{
+    const control=event.target.closest('[data-evidence-file]');
+    if (control) {
+      const file=byId.get(control.dataset.evidenceFile)?.file;
+      if (!file || control.disabled) return;
+      control.disabled=true;
+      try { await downloadOriginal(file); }
+      catch { if(form.isConnected) ctx.notify('Die zitierte Originaldatei konnte nicht geladen werden.'); }
+      finally { if(control.isConnected) control.disabled=false; }
+      return;
+    }
     if (!event.target.closest('[data-evidence-local]')) return;
     const source=listed.find(item=>item.local);
     if(source) downloadBlob(source.local,source.label);

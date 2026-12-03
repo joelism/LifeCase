@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canReadEvidence, matchEvidence, sourceForDossier } from '../src/document-evidence.js';
+import { analyzeEvidence, canReadEvidence, matchEvidence, sourceForDossier } from '../src/document-evidence.js';
 
 const row=(id,section,title,fields={})=>({id,section,fields:{title,...fields},archived_at:null});
 const case1=row('case1','Fälle','Ausbildung');
@@ -25,4 +25,27 @@ test('exact excerpts keep the source and page, and unsupported facts are not sup
   const result=matchEvidence(sources,'Was muss ich einreichen und bis wann?');
   assert.deepEqual(result.map(x=>[x.source.id,x.page,x.quote]),[['file:p',2,'Senden Sie das Formular bis 14.12.2026.']]);
   assert.deepEqual(matchEvidence(sources,'Wie viel kostet das?'),[]);
+});
+
+test('a deadline for another subject is no evidence for a named request',()=>{
+  const selected=[{id:'parking',pages:[{page:2,text:'Bitte reichen Sie den Antrag für den Parkausweis bis 10.12.2026 ein.'}]}];
+  assert.deepEqual(matchEvidence(selected,'Bis wann muss ich die Reisekostenabrechnung einreichen?'),[]);
+  assert.equal(matchEvidence(selected,'Bis wann muss ich den Parkausweis einreichen?')[0]?.page,2);
+});
+
+test('a withdrawal is shown with the original deadline instead of selecting the top hit',()=>{
+  const original={id:'original',text:'Bitte reichen Sie das Formular bis 10.12.2026 ein.'};
+  const correction={id:'correction',text:'Die Frist vom 10.12.2026 ist aufgehoben.'};
+  const {matches,notice}=analyzeEvidence([original,correction],'Bis wann muss ich das Formular einreichen?');
+  assert.equal(notice,'withdrawal');
+  assert.deepEqual(matches.map(item=>item.source.id),['correction','original']);
+});
+
+test('different deadlines for the same named item are flagged, unrelated documents are excluded',()=>{
+  const original={id:'original',text:'Bitte reichen Sie die Reisekostenabrechnung bis 10.12.2026 ein.'};
+  const replacement={id:'replacement',text:'Die Frist für die Reisekostenabrechnung läuft bis 18.12.2026.'};
+  const unrelated={id:'parking',text:'Die Frist für den Parkausweis läuft bis 22.12.2026.'};
+  const {matches,notice}=analyzeEvidence([original,replacement,unrelated],'Bis wann muss ich die Reisekostenabrechnung einreichen?');
+  assert.equal(notice,'conflict');
+  assert.deepEqual(matches.map(item=>item.source.id),['replacement','original']);
 });

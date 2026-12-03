@@ -34,7 +34,7 @@ before(async()=>{
 });
 after(async()=>await browser?.close());
 
-async function fixture(t,drive=false) {
+async function fixture(t,drive=false,stored=[]) {
   const context=await browser.newContext({viewport:{width:390,height:844},timezoneId:'Europe/Zurich',serviceWorkers:'block'});
   t.after(()=>context.close());
   const calls=[];
@@ -51,6 +51,13 @@ async function fixture(t,drive=false) {
     if(u.pathname==='/auth/v1/token') return json(route,login);
     if(u.pathname==='/auth/v1/user') return json(route,user);
     if(u.pathname==='/rest/v1/lifecase_records') return json(route,rows);
+    if(u.pathname==='/rest/v1/lifecase_files') return json(route,stored.map(({bytes,...file})=>file));
+    if(u.pathname.startsWith('/storage/v1/')) {
+      const file=stored.find(f=>u.pathname.endsWith('/'+f.path));
+      if (!file) return route.abort();
+      calls.push({action:'private-file',path:file.path});
+      return route.fulfill({headers,contentType:'application/pdf',body:file.bytes});
+    }
     if(u.pathname.startsWith('/rest/v1/')) return json(route,[]);
     if(!u.pathname.endsWith('/lifecase-connect')) return route.abort();
     const request=req.postDataJSON(); calls.push(request);
@@ -146,4 +153,32 @@ test('shopping keeps list switching, item entry and checked items obvious on mob
   await f.page.getByText('Alles auf dieser Liste ist abgehakt.').waitFor();
   await f.page.getByText('Abgehakt · 1').click();
   await f.page.getByRole('button',{name:'Creme wieder öffnen'}).waitFor();
+});
+
+test('document questions reject another topic, show a withdrawal, and download the exact cited attachment',async t=>{
+  const makeFile=(id,name,lines)=>{
+    const doc=new jsPDF();
+    lines.forEach((line,index)=>{if(index) doc.addPage(); doc.text(line,20,20);});
+    return {id,record_id:caseId,original_name:name,path:id+'.pdf',uploaded_at:'2026-12-02',
+      mime_type:'application/pdf',bytes:Buffer.from(doc.output('arraybuffer'))};
+  };
+  const original=makeFile('original','Original.pdf',['Erste Seite.','Bitte reichen Sie das Formular bis 10.12.2026 ein.']);
+  const correction=makeFile('correction','Korrektur.pdf',['Die Frist vom 10.12.2026 ist aufgehoben.']);
+  const f=await fixture(t,false,[original,correction]);
+  await f.go('Fälle');
+  await f.page.getByText('Ausbildung',{exact:true}).click();
+  await f.page.getByRole('button',{name:'Frage zu Unterlagen'}).click();
+  await f.page.getByRole('checkbox',{name:'Original.pdf'}).check();
+  await f.page.getByRole('checkbox',{name:'Korrektur.pdf'}).check();
+  await f.question('Bis wann muss ich die Reisekostenabrechnung einreichen?');
+  await f.page.getByText(/keine passende Belegstelle/).waitFor();
+  await f.question('Bis wann muss ich das Formular einreichen?');
+  await f.page.getByText(/Eine Quelle nennt eine mögliche Aufhebung/).waitFor();
+  await f.page.getByText('Original.pdf · Seite 2',{exact:true}).waitFor();
+  await f.page.getByText('Korrektur.pdf · Seite 1',{exact:true}).waitFor();
+  const before=f.calls.length;
+  const [download]=await Promise.all([f.page.waitForEvent('download'),
+    f.page.locator('article').filter({hasText:'Korrektur.pdf · Seite 1'}).getByRole('button',{name:'Originaldatei laden'}).click()]);
+  assert.equal(download.suggestedFilename(),'Korrektur.pdf');
+  assert.deepEqual(f.calls.slice(before).filter(call=>call.action==='private-file').map(call=>call.path),['correction.pdf']);
 });

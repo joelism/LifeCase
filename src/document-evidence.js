@@ -2,7 +2,7 @@ import { dossierEntries } from './assistant-dossiers.js';
 import { isActive, linksOf, nameOf, sectionOf, value } from './model.js';
 
 export const evidenceLimit = 10 * 1024 * 1024;
-const stop = new Set('was wann wie welche welcher welches wer wo muss soll noch ich wir sie die der das mit für von zum zur zum gibt hat sind eine einen einem ein den dem und oder im in am an bis über dossier fall unterlagen dokument dokumente bitte sag zeigt'.split(' '));
+const stop = new Set('was wann wie welche welcher welches wer wo muss soll noch ich wir sie die der das mit für von zum zur zum gibt hat sind eine einen einem ein den dem und oder im in am an bis über dossier fall unterlagen dokument dokumente bitte sag zeigt finde steht kann man mir mich ist sollte wird werden wurden wurde habt mussste viel bezug betreff betreffend'.split(' '));
 const concepts = [
   [/einreich|nachreich|abgabe|vorleg|mitbring|einsend|zusend|abschick|benotig|erforder|unterlag|dokument/i, /einreich|nachreich|vorleg|mitbring|zustell|abschick|unterschreib|einzusend|beizulegen|einsend|erforder|benotig|notwendig|fehlend|unterlagen sind|send[^ ]* .*\bein|reich[^ ]* .*\bein|einzureichen|anzuhang/],
   [/frist|termin|wann|bis wann|datum|fallig/i, /frist|spatestens|innert|innerhalb|termin|f[aä]llig|\bbis\s+(?:am\s+)?\d|[0-3]?\d\.[01]?\d\.\d{2,4}/],
@@ -49,35 +49,87 @@ export function canReadEvidence(mime, name) {
     (!mime || mime==='application/octet-stream') && /\.(?:pdf|txt|md|png|jpe?g|webp|bmp|gif|tiff?)$/i.test(name??'');
 }
 
-export function matchEvidence(sources, request, limit = 6) {
-  const q = folded(request);
-  const asked=tokens(q);
+// Generic intent words can help rank an excerpt, but cannot establish its subject.
+const intentWord = /^(?:einreich\w*|einzureich\w*|nachreich\w*|abgab\w*|vorleg\w*|mitbring\w*|einsend\w*|zusend\w*|abschick\w*|benotig\w*|erforder\w*|frist\w*|termin\w*|datum|fallig\w*|spatestens|kost\w*|preis\w*|gebuhr\w*|betrag|bezahl\w*|zahl\w*|kontakt|adresse|zustandig\w*|vereinbar\w*)$/;
+const subjectWords = input => tokens(input).filter(x=>!intentWord.test(x));
+const sameWord = (a,b) => a===b || (a.length>=5 && b.length>=5 &&
+  a.replace(/(?:en|e|s)$/,'')===b.replace(/(?:en|e|s)$/,''));
+const includesWords = (words, text) => {
+  const haystack=tokens(text);
+  return words.every(word=>haystack.some(token=>sameWord(token,word)));
+};
+const retracted = /\b(?:aufgehoben|zuruckgezogen|storniert|entfallt|hinfallig|gegenstandslos|(?:muss|braucht) nicht mehr|gilt nicht mehr)\b/;
+const deadline = concepts[1][1];
+const dateKeys = text => [...text.matchAll(/\b(\d{1,2})\.(\d{1,2})\.(\d{2}|\d{4})(?!\d)/g)]
+  .map(([,d,m,y])=>[Number(d),Number(m),Number(y)+(y.length===2?2000:0)].join('.'));
+
+export function analyzeEvidence(sources, request, limit = 6) {
+  const q=folded(request);
+  const asked=subjectWords(q);
   const relevantConcepts=concepts.filter(([check])=>check.test(q)).map(([,extract])=>extract);
-  if (!asked.length&&!relevantConcepts.length) return [];
-  const result=[];
+  if (!asked.length&&!relevantConcepts.length) return {matches:[],notice:null};
+  const passages=[];
+  const seen=new Set();
   for (const source of sources) {
-    const snippets = source.pages ?? [{text:source.text}];
-    for (const {page,text} of snippets) {
-      const original = String(text??'').replace(/\r/g,'');
-      const lines = original.split(/\n{2,}|(?<=[!?])\s+|(?<=\p{L}\.)\s+(?=\p{Lu})/gu);
+    for (const {page,text} of source.pages ?? [{text:source.text}]) {
+      const original=String(text??'').replace(/\r/g,'');
+      const lines=original.split(/\n{2,}|(?<=[!?])\s+|(?<=\p{L}\.)\s+(?=\p{Lu})/gu);
       for (const group of lines) {
         const normalized=compact(group);
         const parts=normalized.length>850 ? normalized.match(/(?:\S+\s*){1,70}/gu)??[] : [normalized];
         for (const quote of parts) {
           if (quote.trim().length<9) continue;
           const t=folded(quote);
-          const score=relevantConcepts.reduce((n,rx)=>n+(rx.test(t)?5:0),0) +
-            asked.reduce((n,word)=>n+(t.includes(word)?2:0),0);
-          if (score>=4 || (asked.length===1 && score>=2)) result.push({source,page,quote:quote.trim(),score});
+          const named=includesWords(asked,t);
+          const intentScore=relevantConcepts.reduce((n,rx)=>n+(rx.test(t)?5:0),0);
+          const key=[source.id,page,quote.trim()].join('|');
+          if (seen.has(key)) continue;
+          seen.add(key);
+          passages.push({source,page,quote:quote.trim(),score:intentScore+asked.length*2,
+            named, matches:named && (relevantConcepts.length ? intentScore>0 : asked.length>0),
+            retracted:retracted.test(t), dates:dateKeys(t), isDeadline:deadline.test(t), t});
         }
       }
     }
   }
-  const seen = new Set();
-  return result.sort((a,b)=>b.score-a.score).filter(item=>{
-    const key=[item.source.id,item.page,item.quote].join('|');
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  }).slice(0,limit);
+  const ranked=passages.filter(p=>p.matches).sort((a,b)=>b.score-a.score);
+  let notice=null;
+  const priority=new Set();
+  const concernsDeadline=relevantConcepts.includes(deadline) || relevantConcepts.includes(concepts[0][1]);
+  if (concernsDeadline) {
+    const commonSubject=(a,b)=>asked.length ? a.named && b.named :
+      subjectWords(a.t).some(word=>word.length>=5 && includesWords([word],b.t));
+    for (const item of ranked) {
+      if (item.retracted && (item.isDeadline || relevantConcepts.includes(concepts[0][1]))) {
+        notice='withdrawal';
+        priority.add(item);
+      }
+      if (item.retracted || !item.isDeadline || !item.dates.length) continue;
+      for (const other of passages) {
+        if (item===other || !other.isDeadline) continue;
+        const sameDate=item.dates.some(date=>other.dates.includes(date));
+        // A specifically linked correction may say only "Die Frist vom ... ist aufgehoben".
+        const explicitReference=other.retracted && sameDate && /\bfrist\b/.test(other.t) &&
+          !/\b(?:fur|betreffend)\b/.test(other.t);
+        const shared=commonSubject(item,other);
+        if (other.retracted && (shared || explicitReference)) {
+          notice='withdrawal';
+          priority.add(other);
+          priority.add(item);
+        } else if (!other.retracted && other.matches && shared && other.dates.length && !sameDate) {
+          notice??='conflict';
+          priority.add(other);
+          priority.add(item);
+        }
+      }
+    }
+  }
+  // Retractions and their related original passages precede any unrelated high scores.
+  const matches=[...new Set([...priority,...ranked])].slice(0,limit)
+    .map(({source,page,quote,score})=>({source,page,quote,score}));
+  return {matches,notice};
+}
+
+export function matchEvidence(sources, request, limit = 6) {
+  return analyzeEvidence(sources,request,limit).matches;
 }
