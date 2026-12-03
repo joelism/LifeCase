@@ -207,7 +207,7 @@ const startAt = (date, time) => Date.parse(date + 'T00:00:00Z') / 60000 + minute
 const validClock = time => typeof time === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
 
 function interval(item) {
-  if (item.state !== 'Offen' || !timedKinds.has(item.kind) || !validClock(item.time) || !item.date) return null;
+  if (item.state !== 'Offen' || item.external?.busy === false || !timedKinds.has(item.kind) || !validClock(item.time) || !item.date) return null;
   const start = startAt(item.date, item.time);
   if (!Number.isFinite(start)) return null;
   const end = validClock(item.endTime) ? startAt(item.endDate || item.date, item.endTime) : NaN;

@@ -110,6 +110,18 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
         case 'calendar': {
           calendarReads.push({from:p.from,through:p.through,provider:p.provider});
           if (outlookUnavailable) return json(route,{error:'fixture outage'},503);
+          if (homeFixture==='calendar-availability') {
+            const date='2026-12-03';
+            const entries=[
+              ['Frei vor der Schicht','09:50','10:25',false],
+              ['Frei während der Schicht','11:00','11:30',false],
+              ['Belegter Termin','09:45','10:20',true],
+              ['Termin mit unbekanntem Status','11:40','12:00',undefined],
+            ];
+            return json(route,{events:entries.map(([title,time,endTime,busy],i)=>({
+              id:'availability-'+i,provider:'microsoft',date,endDate:date,time,endTime,title,busy,
+            }))});
+          }
           if (['calendar-stale','calendar-error'].includes(homeFixture)) return json(route,{events:[{
             id:'outlook-morning',provider:'microsoft',date:'2026-12-03',endDate:'2026-12-03',time:outlookTime,endTime:outlookTime.slice(0,2)+':45',title:'Outlook-Termin am Morgen',
           }]});
@@ -563,4 +575,26 @@ test('a newer calendar revision forces the scan choices to be reviewed again', a
   assert.match(await dialog.innerText(),/09:30–18:00/);
   assert.deepEqual(f.scanWrites,[]);
   assert.deepEqual(f.scanChanges,[]);
+});
+
+
+test('day and week keep free Outlook slots visible without warnings', async t => {
+  const {page}=await fixture(t,false,false,'calendar-availability');
+  const check=async selector => {
+    for (const [title,expected] of [
+      ['Frei vor der Schicht',''],['Frei während der Schicht',''],
+      ['Belegter Termin','Knapp'],['Termin mit unbekanntem Status','Überschneidung'],
+      ['Filiale Morgen','Überschneidung'],
+    ]) {
+      const row=page.locator(selector).filter({has:page.getByText(title,{exact:true})});
+      await row.waitFor();
+      const warnings=await row.getByText(/^(?:Knapp|Überschneidung)$/).allTextContents();
+      assert.deepEqual(warnings,expected ? [expected] : [],title);
+    }
+  };
+  await page.getByRole('button',{name:'Morgen im Kalender öffnen'}).click();
+  await page.getByRole('heading',{name:'Kalender',exact:true,level:1}).waitFor();
+  await check('.focus-timeline > li');
+  await page.getByRole('button',{name:'Zur Wochenansicht'}).click();
+  await check('.planner-entry');
 });

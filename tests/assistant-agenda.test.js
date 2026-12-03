@@ -29,3 +29,11 @@ test('only a short, unambiguous local mail reply is understood as a time correct
   assert.equal(mailProposalReply('Kannst du um 14:30 einen neuen Termin eintragen?'),null);
   assert.equal(mailProposalReply('24:00'),null);
 });
+
+test('mail chat ignores explicit free slots for conflicts but does not assume a missing status is free', () => {
+  const proposal={date:'2026-12-04',time:'11:00'};
+  const slot={date:proposal.date,time:'10:30',endTime:'18:00',state:'Offen',kind:'Termin'};
+  for (const busy of [false,true,undefined]) {
+    assert.equal(agendaOverlap(proposal,[{...slot,external:{busy}}]),busy !== false);
+  }
+});

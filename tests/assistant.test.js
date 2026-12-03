@@ -122,3 +122,19 @@ test('Google Docs are visible and only the selected document is exported as a PD
   assert.match(urls.at(-1).pathname,/files\/google-doc\/export$/);
   assert.equal(urls.at(-1).searchParams.get('mimeType'),'application/pdf');
 });
+
+test('only explicit external free status suppresses short-gap and overlap badges', () => {
+  const date = '2026-12-03';
+  const shift = { id:'shift', section:'Kalender', fields:{title:'Schicht', kind:'Schicht', date, time:'10:30', endTime:'18:00'} };
+  for (const provider of ['microsoft','google']) {
+    for (const [time,endTime,warning] of [['09:50','10:25','Knapp'],['11:00','11:30','Überschneidung']]) {
+      const base={id:'external',provider,date,time,endTime,title:'Sichtbarer Kalendereintrag'};
+      for (const busy of [false,true,undefined]) {
+        const agenda=displayedAgenda([shift],[{...base,busy}]);
+        assert.equal(agenda.length,2);
+        assert.equal(agenda.find(x=>x.external).external.title,base.title);
+        assert.deepEqual(agenda.map(x=>x.spacing),busy === false ? ['', ''] : [warning, warning]);
+      }
+    }
+  }
+});

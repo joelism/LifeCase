@@ -44,3 +44,16 @@ test('clock conflicts use intervals, including overnight, but not touching endpo
   assert.equal(possibleDecisionConflict(opening,{date:'2027-01-14',time:'04:00'}),false);
   assert.equal(possibleDecisionConflict(opening,{date:'2027-01-14',time:''}),false);
 });
+
+test('a free calendar slot can still be matched by title but never creates an overlap decision', () => {
+  const external = {id:'free',provider:'google',title:'Standortgespräch',date,time:'15:15',endTime:'16:00',busy:false};
+  const result=buildDecisionInbox({rows:[shift],external:[external],suggestions:[proposal],today:date});
+  assert.equal(result.mail[0].matches[0].external.id,'free');
+  assert.deepEqual(result.collisions,[]);
+  const separate={...external,title:'Nicht blockierender Eintrag',time:'15:00'};
+  for (const busy of [false,true,undefined]) {
+    const result=buildDecisionInbox({rows:[shift],external:[{...separate,busy}],suggestions:[proposal],today:date});
+    assert.equal(result.collisions.length,busy === false ? 0 : 1);
+    assert.equal(result.mail[0].collisions.length,busy === false ? 1 : 2);
+  }
+});

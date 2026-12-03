@@ -23,6 +23,7 @@ function interval(e) {
   return {start, end:end > start ? end : ''};
 }
 export function possibleDecisionConflict(a,b) {
+  if (a.external?.busy === false || b.external?.busy === false) return false;
   const x=interval(a), y=interval(b);
   if (!x || !y) return false;
   if (x.start === y.start) return true;

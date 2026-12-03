@@ -21,7 +21,7 @@ export function proposalQuestion(item) {
 export function agendaOverlap(proposal, entries) {
   if (!proposal.time) return false;
   return entries.some(e => {
-    if (e.date !== proposal.date || e.state !== 'Offen' ||
+    if (e.date !== proposal.date || e.state !== 'Offen' || e.external?.busy === false ||
         !['Termin','Gespräch','Arztbesuch','Schicht','Pause'].includes(e.kind) || !validTime(e.time)) return false;
     if (e.time === proposal.time) return true;
     return e.time < proposal.time ? Boolean(e.endTime && (e.endDate > e.date || e.endTime > proposal.time)) :
