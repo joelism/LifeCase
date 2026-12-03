@@ -49,3 +49,15 @@ test('different deadlines for the same named item are flagged, unrelated documen
   assert.equal(notice,'conflict');
   assert.deepEqual(matches.map(item=>item.source.id),['replacement','original']);
 });
+
+test('legacy files use the existing attachment mapping and record-qualified evidence IDs',()=>{
+  const a={...row('old-a','Dokumente','Alte A',{caseIds:[case1.id],Dateiname:'A.pdf',Dateipfad:'private/a',SHA256:'abc'}),
+    created_at:'2026-11-11'};
+  const b={...row('old-b','Beweismittel','Alte B',{caseIds:[case1.id],Dateipfad:'private/b'}),created_at:'2026-11-11'};
+  const ignored={...row('else','Dokumente','Fremd',{caseIds:[case2.id],Dateiname:'Unbeteiligt.pdf',Dateipfad:'private/c'}),
+    created_at:'2026-11-11'};
+  const results=sourceForDossier([case1,a,b,ignored],[],case1);
+  assert.deepEqual(results.map(x=>[x.id,x.label,x.sniffPdf]),[
+    ['legacy:old-a','A.pdf',false],['legacy:old-b','Alte B (Originaldatei)',true]]);
+  assert.equal(results[0].file.sha256,'abc');
+});

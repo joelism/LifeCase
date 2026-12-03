@@ -1,5 +1,5 @@
 import { dossierEntries } from './assistant-dossiers.js';
-import { isActive, linksOf, nameOf, sectionOf, value } from './model.js';
+import { filesFor, isActive, linksOf, nameOf, sectionOf, value } from './model.js';
 
 export const evidenceLimit = 10 * 1024 * 1024;
 const stop = new Set('was wann wie welche welcher welches wer wo muss soll noch ich wir sie die der das mit für von zum zur zum gibt hat sind eine einen einem ein den dem und oder im in am an bis über dossier fall unterlagen dokument dokumente bitte sag zeigt finde steht kann man mir mich ist sollte wird werden wurden wurde habt mussste viel bezug betreff betreffend'.split(' '));
@@ -35,9 +35,13 @@ export function evidenceSources(rows, files, ids) {
     const values = allowedNoteSections.has(sectionOf(row)) ?
       noteFields.map(key=>value(row,key)).filter(item=>typeof item==='string'&&item.trim()) : [];
     if (values.length) sources.push({id:'note:'+row.id,recordId:row.id,label:title+' (LifeCase-Notiz)',text:values.join('\n')});
-    for (const f of files.filter(file=>file.record_id===row.id&&file.uploaded_at)) {
-      if (!canReadEvidence(f.mime_type, f.original_name)) continue;
-      sources.push({id:'file:'+f.id,recordId:row.id,label:f.original_name || title,file:f});
+    for (const f of filesFor(row,files)) {
+      if (!f.uploaded_at) continue;
+      const legacy=f.id==='legacy';
+      const sniffPdf=legacy && !String(row.fields.Dateiname ?? '').trim();
+      if (!sniffPdf && !canReadEvidence(f.mime_type, f.original_name)) continue;
+      sources.push({id:legacy ? 'legacy:'+row.id : 'file:'+f.id,recordId:row.id,
+        label:sniffPdf ? title+' (Originaldatei)' : f.original_name || title,file:f,sniffPdf});
     }
   }
   return sources;

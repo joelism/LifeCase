@@ -1,6 +1,7 @@
 // Isolated synthetic browser fixture: no real LifeCase, mail, Drive, or model requests.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { extname, resolve } from 'node:path';
 import { jsPDF } from 'jspdf';
@@ -34,7 +35,7 @@ before(async()=>{
 });
 after(async()=>await browser?.close());
 
-async function fixture(t,drive=false,stored=[],driveList=null) {
+async function fixture(t,drive=false,stored=[],driveList=null,legacy=[]) {
   const context=await browser.newContext({viewport:{width:390,height:844},timezoneId:'Europe/Zurich',serviceWorkers:'block'});
   t.after(()=>context.close());
   const calls=[];
@@ -50,10 +51,10 @@ async function fixture(t,drive=false,stored=[],driveList=null) {
     if (u.hostname!=='gmulchykvjxkbpcfnspg.supabase.co') return route.abort();
     if(u.pathname==='/auth/v1/token') return json(route,login);
     if(u.pathname==='/auth/v1/user') return json(route,user);
-    if(u.pathname==='/rest/v1/lifecase_records') return json(route,rows);
+    if(u.pathname==='/rest/v1/lifecase_records') return json(route,[...rows,...legacy.map(f=>f.row)]);
     if(u.pathname==='/rest/v1/lifecase_files') return json(route,stored.map(({bytes,...file})=>file));
     if(u.pathname.startsWith('/storage/v1/')) {
-      const file=stored.find(f=>u.pathname.endsWith('/'+f.path));
+      const file=[...stored,...legacy].find(f=>u.pathname.endsWith('/'+f.path));
       if (!file) return route.abort();
       calls.push({action:'private-file',path:file.path});
       return route.fulfill({headers,contentType:'application/pdf',body:file.bytes});
@@ -218,4 +219,60 @@ test('folder search finds a date-first filename without widening scope or readin
   await page.getByText('2026-12-01_Umschlag.pdf',{exact:true}).waitFor();
   assert.deepEqual(f.calls.filter(c=>c.action==='drive-list').map(c=>[c.folder,c.query,c.cursor]).at(-1),['scans','','']);
   assert.ok(f.calls.every(c=>c.action!=='drive-file'&&c.action!=='assistant-reading'));
+});
+
+test('a dossier can cite the exact selected legacy PDF without reading other files or bypassing checksums',async t=>{
+  const make=(n,section,title,suffix,lines,{name,bad=false,linked=true,pdf=true}={})=>{
+    const doc=new jsPDF();
+    lines.forEach((line,index)=>{if(index) doc.addPage(); doc.text(line,20,20);});
+    const bytes=pdf ? Buffer.from(doc.output('arraybuffer')) : Buffer.from(lines.join(' '));
+    const path='legacy-'+suffix;
+    return {bytes,path,row:row('30000000-0000-4000-8000-00000000000'+n,section,title,
+      {...(linked ? {caseIds:[caseId]} : {}),Dateipfad:path,Dateiname:name,
+        SHA256:bad ? 'b'.repeat(64) : createHash('sha256').update(bytes).digest('hex')})};
+  };
+  const a=make(1,'Dokumente','Alte Vereinbarung A','a',['Bitte reichen Sie den Parkausweis bis 09.12.2026 ein.'],{name:'AlteVereinbarungA.pdf'});
+  const b=make(2,'Beweismittel','Alte Vereinbarung B','b',['Erste Seite.','Bitte reichen Sie den Fahrtkostenbeleg bis 17.12.2026 ein.'],{name:'AlteVereinbarungB.pdf'});
+  const other=make(3,'Dokumente','Unbeteiligt','x',['Andere Notiz.'],{name:'Unbeteiligt.pdf',linked:false});
+  const bad=make(4,'Dokumente','Ungültig','f',['Bitte reichen Sie den Fahrtkostenbeleg bis 18.12.2026 ein.'],{name:'UnpassendePrüfsumme.pdf',bad:true});
+  const missing=make(5,'Dokumente','Ohne Dateiname','u',['Bitte reichen Sie den Mitgliedsausweis bis 21.12.2026 ein.']);
+  const unknown=make(6,'Dokumente','Unbekanntes Format','m',['Bitte reichen Sie den Mitgliedsausweis bis 22.12.2026 ein.'],{pdf:false});
+  const modern={id:'modern-id',record_id:caseId,original_name:'NeueDatei.pdf',path:'modern.pdf',
+    uploaded_at:'2026-12-03',mime_type:'application/pdf',bytes:pdfBytes};
+  const f=await fixture(t,false,[modern],null,[a,b,other,bad,missing,unknown]);
+  await f.go('Fälle');
+  await f.page.getByText('Ausbildung',{exact:true}).click();
+  await f.page.getByRole('button',{name:'Frage zu Unterlagen'}).click();
+  const aBox=f.page.getByRole('checkbox',{name:'AlteVereinbarungA.pdf'});
+  const bBox=f.page.getByRole('checkbox',{name:'AlteVereinbarungB.pdf'});
+  const badBox=f.page.getByRole('checkbox',{name:'UnpassendePrüfsumme.pdf'});
+  const noName=f.page.getByRole('checkbox',{name:'Ohne Dateiname (Originaldatei)'});
+  const noPdf=f.page.getByRole('checkbox',{name:'Unbekanntes Format (Originaldatei)'});
+  const reads=()=>f.calls.filter(call=>call.action==='private-file').map(call=>call.path);
+  await aBox.waitFor();
+  assert.notEqual(await aBox.inputValue(),await bBox.inputValue());
+  await f.page.getByRole('checkbox',{name:'NeueDatei.pdf'}).waitFor();
+  assert.equal(await f.page.getByRole('checkbox',{name:'Unbeteiligt.pdf'}).count(),0);
+  assert.deepEqual(reads(),[]);
+  await bBox.check();
+  await badBox.check();
+  await f.question('Bis wann muss ich den Fahrtkostenbeleg einreichen?');
+  await f.page.getByText('AlteVereinbarungB.pdf · Seite 2',{exact:true}).waitFor();
+  await f.page.getByText(/Nicht lesbar: UnpassendePrüfsumme.pdf/).waitFor();
+  assert.equal(await f.page.getByText(/18\.12\.2026/).count(),0);
+  assert.deepEqual(reads().sort(),[b.path,bad.path].sort());
+  const before=reads().length;
+  const [download]=await Promise.all([f.page.waitForEvent('download'),
+    f.page.getByRole('button',{name:'Originaldatei laden'}).click()]);
+  assert.equal(download.suggestedFilename(),'AlteVereinbarungB.pdf');
+  assert.deepEqual(reads().slice(before),[b.path]);
+  await bBox.uncheck();
+  await badBox.uncheck();
+  await noName.check();
+  await noPdf.check();
+  await f.question('Bis wann muss ich den Mitgliedsausweis einreichen?');
+  await f.page.getByText('Ohne Dateiname (Originaldatei) · Seite 1',{exact:true}).waitFor();
+  await f.page.getByText(/Nicht lesbar: Unbekanntes Format/).waitFor();
+  assert.equal(await f.page.getByText(/22\.12\.2026/).count(),0);
+  assert.ok(reads().every(path=>![a.path,other.path,modern.path].includes(path)));
 });

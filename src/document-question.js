@@ -28,7 +28,12 @@ async function selectedTexts(source) {
   if (blob.size > evidenceLimit) throw userError('Diese Quelle ist grösser als 10 MB.');
   if (f?.sha256 && await sha256(blob) !== f.sha256) throw userError('Die Datei stimmt nicht mit der gespeicherten Prüfsumme überein.');
   const label=source.label;
-  if (mime==='application/pdf' || /\.pdf$/i.test(label)) {
+  // A legacy original may have neither a name nor a MIME type. Inspect only
+  // the selected, integrity-checked file; do not treat unknown binary as text.
+  if (source.sniffPdf && await blob.slice(0,5).text() !== '%PDF-') {
+    throw userError('Die Originaldatei hat kein erkennbares PDF-Format.');
+  }
+  if (source.sniffPdf || mime==='application/pdf' || /\.pdf$/i.test(label)) {
     const { pdfEvidence }=await import('./document-pdf.js');
     const result=await pdfEvidence(blob);
     return { ...source, ...result };
@@ -51,7 +56,7 @@ export function openDocumentQuestion(ctx, sources, { question = '', scope = '' }
   const form=openDialog('Frage zu Unterlagen', '<div class="document-evidence-form">'+(scope?'<p class="document-eyebrow">'+esc(scope)+'</p>':'')+
     '<label class="input-wrap wide">Deine Frage<textarea name="question" rows="3" maxlength="600" required>'+esc(question.slice(0,600))+'</textarea></label>'+
     '<fieldset><legend>Quellen auswählen</legend>'+checkboxes+'</fieldset>'+
-    '<details><summary>Was wird gelesen?</summary><p class="hint">Nur die ausgewählten Quellen, maximal fünf. Fotos werden lokal auf deinem Gerät gelesen. Bei PDFs prüft LifeCase vorhandenen Text auf bis zu 25 Seiten.</p></details>'+
+    '<details><summary>Was wird gelesen?</summary><p class="hint">Nur die ausgewählten Quellen, maximal fünf. Fotos werden lokal auf deinem Gerät gelesen. Bei PDFs prüft LifeCase vorhandenen Text auf bis zu 25 Seiten. Eine ältere Originaldatei ohne Dateinamen wird nur als PDF geprüft.</p></details>'+
     (sources.length>listed.length?'<p class="hint">Hier erscheinen die ersten 40 Quellen. Öffne für weitere Dateien den betreffenden Eintrag.</p>':'')+
     '<p class="form-error" role="alert" hidden></p></div><div data-evidence-result aria-live="polite"></div>',
     button('Schliessen','close')+'<button type="submit" class="button primary">Quellen prüfen</button>',true).querySelector('form');
