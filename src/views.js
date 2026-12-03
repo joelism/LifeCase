@@ -123,7 +123,8 @@ function upcomingRows(items) {
 function externalStatus(connected) {
   if (!connected) return '';
   const messages = connected.calendarErrors.map(err => '<div class="banner" role="status">' + esc(err) + '</div>').join('');
-  return messages + (connected.calendarLoading ? '<p class="hint calendar-sync" role="status">Externe Kalender werden geladen …</p>' : '');
+  return messages + (connected.calendarShowingOld && !connected.calendarLoading ?
+    '<p class="hint" role="status">Einige externe Termine sind vom letzten erfolgreichen Abruf.</p>' : '') + (connected.calendarLoading ? '<p class="hint calendar-sync" role="status">Externe Kalender werden geladen …</p>' : '');
 }
 
 export function checkInPanel(rows, limit = rows.length) {
@@ -198,7 +199,7 @@ export function dashboard(rows, loading, connected, { name = '', suggestions = 0
       'Alle ' + current.length + ' anzeigen' : 'Zum Kalendertag', 'calendar-today') + '</div>' +
     (visible.length ? '<ol class="focus-timeline">' + visible.map(timelineEntry).join('') + '</ol>' : '<div class="focus-empty" role="status">' +
       icon('calendar', 22) + '<p>' + esc(status) + '</p></div>') +
-    (visible.length ? externalStatus(connected) : '') + '</section>' + alert + '</div>';
+    (visible.length || connected.calendarShowingOld ? externalStatus(connected) : '') + '</section>' + alert + '</div>';
 }
 
 export function dailyDetails(rows, loading, connected, { suggestions = 0, commitments = {}, briefing = '', sleep = '' } = {}) {

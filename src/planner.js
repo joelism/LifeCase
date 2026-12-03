@@ -89,6 +89,8 @@ export function renderWeek(plan, state, allRows, connected) {
     '<button type="button" data-planner-filter="' + key + '" aria-pressed="' + (key === filter) + '">' +
     (key==='all' ? '' : '<i class="planner-lane-dot" data-week-lane="' + key + '" aria-hidden="true"></i>') + esc(label) + '</button>').join('');
   const status = (connected.calendarErrors ?? []).map(error => '<div class="banner" role="status">' + esc(error) + '</div>').join('') +
+    (connected.calendarShowingOld && !connected.calendarLoading ?
+      '<p class="hint" role="status">Einige externe Termine sind vom letzten erfolgreichen Abruf.</p>' : '') +
     (connected.calendarLoading ? '<p class="hint" role="status">Externe Kalender werden geladen …</p>' : '');
   return '<div class="planner-page">' + heading('Meine Woche', button('Aufgabe erfassen', 'planner-new', '', 'plus', 'primary')) +
     '<section class="planner-overview" aria-label="Wochenübersicht"><div class="planner-week-top"><button class="icon-btn" data-planner-step="-7" type="button" aria-label="Vorherige sieben Tage">' +

@@ -25,6 +25,8 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
   if (installed) await context.addInitScript(()=>{Object.defineProperty(navigator,'standalone',{value:true});});
   let allowed=false,ready=false,logins=0,refreshes=0,patches=0,confirmScope;
   let row=structuredClone(baseRecord);
+  const calendarReads=[];
+  let outlookTime='08:00', outlookUnavailable=homeFixture==='calendar-error';
   const writes=[],errors=[],calendarWrites=[],AI=[],briefingCalls=[],scanWrites=[],scanChanges=[];
   const day = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'}).format(homeFixture ? new Date('2026-12-02T21:29:00Z') : new Date());
   const shift={...baseRecord,id:'30000000-0000-4000-8000-000000000001',section:'Kalender',
@@ -105,7 +107,14 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
       const p=req.postDataJSON();
       switch(p.action){
         case 'status': return json(route,{accounts:{microsoft:{connected:true,available:true,email:account,accountRef:'account',mailDrafts:allowed}},callback:''});
-        case 'calendar': return json(route,{events:agendaFixture?[{id:'outlook-appointment',provider:'microsoft',date:day,endDate:day,time:'09:00',endTime:'09:30',title:'Bestätigter Termin'}]:[]});
+        case 'calendar': {
+          calendarReads.push({from:p.from,through:p.through,provider:p.provider});
+          if (outlookUnavailable) return json(route,{error:'fixture outage'},503);
+          if (['calendar-stale','calendar-error'].includes(homeFixture)) return json(route,{events:[{
+            id:'outlook-morning',provider:'microsoft',date:'2026-12-03',endDate:'2026-12-03',time:outlookTime,endTime:outlookTime.slice(0,2)+':45',title:'Outlook-Termin am Morgen',
+          }]});
+          return json(route,{events:agendaFixture?[{id:'outlook-appointment',provider:'microsoft',date:day,endDate:day,time:'09:00',endTime:'09:30',title:'Bestätigter Termin'}]:[]});
+        }
         case 'assistant-status': return json(route,{available:true});
         case 'assistant-briefing': briefingCalls.push(p); return json(route,{action:'briefing',text:'Dein Überblick.',help:''});
         case 'mail': return json(route,{rows:[],next:''});
@@ -139,7 +148,8 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
     await page.getByRole('textbox',{name:'Deine Nachricht'}).fill(text);
     await page.getByRole('button',{name:'Nachricht senden'}).click();
   };
-  return {page,context,writes,errors,calendarWrites,AI,briefingCalls,scanWrites,scanChanges,caseId,future,ask,
+  return {page,context,writes,errors,calendarWrites,calendarReads,AI,
+    setOutlook:(time,unavailable=false)=>{outlookTime=time;outlookUnavailable=unavailable;},briefingCalls,scanWrites,scanChanges,caseId,future,ask,
     moveExistingShift: time => { existingShift={...existingShift,revision:existingShift.revision+1,fields:{...existingShift.fields,time}}; },get row(){return row;},get logins(){return logins;},get refreshes(){return refreshes;},get patches(){return patches;},
     grant:()=>{assert.equal(ready,true);assert.equal(confirmScope.separateWindow,true);allowed=true;}};
 }
@@ -397,6 +407,58 @@ test('22:29 without a confirmed wake time: real work offers an unsaved suggestio
   const other = await fixture(t, false, true, 'no-shift');
   await other.page.getByText('Keine Arbeitsschicht eingetragen.',{exact:true}).waitFor();
   await other.page.getByRole('heading',{name:'Wann möchtest du aufstehen?',exact:true}).waitFor();
+});
+
+test('returning to Home coalesces stale Outlook reads and bases bedtime on the moved calendar event', async t => {
+  const f=await fixture(t,true,false,'calendar-stale');
+  const {page}=f;
+  await page.getByRole('heading',{name:'Wann möchtest du aufstehen?'}).waitFor();
+  await page.getByText('Erster Kalendereintrag um 08:00 Uhr.',{exact:true}).waitFor();
+  assert.deepEqual(f.calendarReads,[{from:'2026-12-02',through:'2027-01-01',provider:'microsoft'}]);
+  f.setOutlook('11:30');
+  await page.clock.setFixedTime(new Date('2026-12-02T21:30:00Z'));
+  const syncDone=page.waitForResponse(r=>r.url().includes('/rest/v1/lifecase_records'));
+  await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+  await syncDone;
+  assert.equal(f.calendarReads.length,1,'the same successful range is fresh');
+  await page.evaluate(()=>{
+    Object.defineProperty(document,'hidden',{configurable:true,value:true});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.clock.setFixedTime(new Date('2026-12-02T21:35:00Z'));
+  await page.evaluate(()=>{
+    Object.defineProperty(document,'hidden',{configurable:true,value:false});
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('online'));
+  });
+  await page.getByText('Wenn du um 09:30 Uhr aufstehst. Noch nicht bestätigt.',{exact:true}).waitFor();
+  assert.equal(f.calendarReads.length,2,'foreground and reconnect share one calendar read');
+  f.setOutlook('11:30',true);
+  await page.clock.setFixedTime(new Date('2026-12-02T21:41:00Z'));
+  await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+  await page.getByText(/Einige externe Termine sind vom letzten erfolgreichen Abruf/).waitFor();
+  await page.getByRole('heading',{name:'Wann möchtest du aufstehen?'}).waitFor();
+  assert.equal(f.calendarReads.length,3);
+  assert.deepEqual(f.calendarWrites,[]);
+  assert.deepEqual(f.AI,[]);
+});
+
+test('Home keeps failure visible, retries Outlook after a cooldown and never writes calendar data',async t=>{
+  const f=await fixture(t,true,false,'calendar-error');
+  const {page}=f;
+  await page.getByText('Der externe Kalender konnte nicht geladen werden.',{exact:true}).waitFor();
+  await page.getByText(/Kalenderdaten noch nicht vollständig/).waitFor();
+  f.setOutlook('11:30');
+  const syncDone=page.waitForResponse(r=>r.url().includes('/rest/v1/lifecase_records'));
+  await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+  await syncDone;
+  assert.equal(f.calendarReads.length,1,'a reconnection during cooldown does not hammer Outlook');
+  await page.clock.setFixedTime(new Date('2026-12-02T21:29:31Z'));
+  await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+  await page.getByText('Wenn du um 09:30 Uhr aufstehst. Noch nicht bestätigt.',{exact:true}).waitFor();
+  assert.equal(f.calendarReads.length,2);
+  assert.deepEqual(f.calendarWrites,[]);
+  assert.deepEqual(f.errors,[]);
 });
 
 test('mobile chat opens an explicit shift as an editable unsaved Arbeitsschicht', async t => {

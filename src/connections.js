@@ -9,10 +9,13 @@ import { icon } from './icons.js';
 import { isActive, nameOf, sectionOf, shiftDate, showDate, today } from './model.js';
 import { button, empty, esc, options } from './ui.js';
 
+const calendarViews = ['Übersicht', 'Tagesbrief', 'Kalender', 'Meine Woche', 'Entscheidungen'];
+const calendarFreshMs = 5 * 60_000;
+const calendarRetryMs = 30_000;
 const initialMail = (provider = 'microsoft', query = '') => ({ provider, query, rows: [], next: '', loading: false, loaded: false, error: '' });
 const initial = () => ({
   accounts: null, statusLoading: false, callback: '', error: '', mail: initialMail(),
-  events: [], eventsKey: '', eventsLoaded: false, calendarLoading: false, calendarErrors: [],
+  events: [], eventsKey: '', eventsLoaded: false, calendarLoading: false, calendarErrors: [], calendarAttemptAt: null, calendarShowingOld: false,
   health: [], recentSleep: null, metric: 'steps', healthRange: '30', healthLoading: false, healthLoaded: false, healthError: '',
 });
 
@@ -22,6 +25,8 @@ export function makeConnections(ctx) {
   let lastStatus = 0;
   let mailSerial = 0;
   let calendarSerial = 0;
+  let activeCalendarRead;
+  const pendingCalendar = new Map();
   let stopHealthRead;
   let recentSleepAt = 0;
   let recentSleepSerial = 0;
@@ -39,6 +44,8 @@ export function makeConnections(ctx) {
     grants.reset();
     ++mailSerial;
     ++calendarSerial;
+    pendingCalendar.clear();
+    activeCalendarRead = null;
     stopHealthRead?.();
     stopHealthRead = null;
     recentSleepAt = 0;
@@ -66,7 +73,7 @@ export function makeConnections(ctx) {
         state.statusLoading = false;
         update(['Verbindungen', 'Posteingang', 'Terminprüfung', 'Google Drive']);
         if (ctx.view() === 'Posteingang') ensureMail();
-        if (['Übersicht', 'Tagesbrief', 'Kalender', 'Meine Woche', 'Entscheidungen'].includes(ctx.view())) agenda();
+        if (state.accounts) refreshVisibleAgenda();
       }
     }
   }
@@ -106,9 +113,18 @@ export function makeConnections(ctx) {
       }
     }
   }
+  function calendarFresh(now = Date.now()) {
+    if (!state.accounts || !state.eventsLoaded || state.calendarLoading || state.calendarErrors.length) return false;
+    if (!Object.keys(providers).some(key => state.accounts[key]?.connected)) return true;
+    const age = state.calendarAttemptAt === null ? Infinity : now - state.calendarAttemptAt;
+    return age >= 0 && age < calendarFreshMs;
+  }
+  function refreshVisibleAgenda(force = false) {
+    if (calendarViews.includes(ctx.view())) return agenda(force);
+  }
   async function agenda(force = false) {
     if (!state.accounts) {
-      if (ctx.view() !== 'Entscheidungen') return;
+      if (ctx.view() !== 'Entscheidungen') return false;
       await status();
       if (!state.accounts) return false;
     }
@@ -122,30 +138,63 @@ export function makeConnections(ctx) {
     const decisions = ctx.view() === 'Entscheidungen';
     const from = weekly ? shiftDate(ctx.weekStart(), -1) : dashboard ? today() : decisions ? shiftDate(today(),-1) : shiftDate(first, -6);
     const through = weekly ? shiftDate(from, 8) : dashboard ? shiftDate(from, 30) : decisions ? shiftDate(today(),90) : shiftDate(next, 13);
-    const key = [from, through, ...wanted].join('|');
-    if (!force && key === state.eventsKey && (state.calendarLoading || state.events.length || state.calendarErrors.length || state.eventsLoaded)) return;
-    const serial = ++calendarSerial;
+    // Date bounds are read by other views. Identity and display mode keep non-equivalent snapshots separate.
+    const key = [from, through, dashboard ? 'dashboard' : 'expanded',
+      ...wanted.map(provider => provider + ':' + (state.accounts[provider].accountRef || state.accounts[provider].email || ''))].join('|');
     const changed = key !== state.eventsKey;
+    if (!changed && activeCalendarRead) return activeCalendarRead;
+    const elapsed = state.calendarAttemptAt === null ? Infinity : Date.now() - state.calendarAttemptAt;
+    if (!force && !changed && state.eventsLoaded && (!wanted.length || elapsed >= 0 &&
+        elapsed < (state.calendarErrors.length ? calendarRetryMs : calendarFreshMs))) return !state.calendarErrors.length;
+    const serial = ++calendarSerial;
+    const previous = changed || decisions ? [] : state.events;
     state.eventsKey = key;
-    if (changed) state.events = [];
-    state.calendarErrors = [];
+    state.events = previous;
+    if (changed || !wanted.length) state.calendarErrors = [];
     state.calendarLoading = wanted.length > 0;
+    state.calendarShowingOld = previous.length > 0;
     state.eventsLoaded = !wanted.length;
-    update(['Übersicht', 'Tagesbrief', 'Kalender', 'Meine Woche', 'Entscheidungen']);
-    if (!wanted.length) return true;
-    const responses = await Promise.allSettled(wanted.map(provider => connection('calendar', { provider, from, through })));
-    if (serial !== calendarSerial) return;
-    state.events = [];
-    for (const [index, result] of responses.entries()) {
-      if (result.status === 'fulfilled') state.events.push(...(dashboard
-        ? result.value.events.map(event => event.date < from ? { ...event, originalDate: event.date, date: from, time: '' } : event)
-        : expandEvents(result.value.events, from, through)));
-      else state.calendarErrors.push(providers[wanted[index]].calendar + ' · ' + message(result.reason));
+    activeCalendarRead = null;
+    if (!wanted.length) {
+      state.calendarAttemptAt = Date.now();
+      update(calendarViews);
+      return true;
     }
-    state.calendarLoading = false;
-    state.eventsLoaded = true;
-    update(['Übersicht', 'Tagesbrief', 'Kalender', 'Meine Woche', 'Entscheidungen']);
-    return !state.calendarErrors.length;
+    let read = pendingCalendar.get(key);
+    if (!read) {
+      read = Promise.allSettled(wanted.map(provider => connection('calendar', { provider, from, through })));
+      pendingCalendar.set(key, read);
+      read.then(() => { if (pendingCalendar.get(key) === read) pendingCalendar.delete(key); });
+    }
+    activeCalendarRead = read.then(responses => {
+      if (serial !== calendarSerial) return false;
+      const events = [];
+      const errors = [];
+      let showingOld = false;
+      for (const [index, result] of responses.entries()) {
+        const provider = wanted[index];
+        if (result.status === 'fulfilled' && Array.isArray(result.value?.events)) events.push(...(dashboard
+          ? result.value.events.map(event => event.date < from ? { ...event, originalDate: event.date, date: from, time: '' } : event)
+          : expandEvents(result.value.events, from, through)));
+        else {
+          const lastKnown = previous.filter(event => event.provider === provider);
+          events.push(...lastKnown);
+          showingOld ||= lastKnown.length > 0;
+          errors.push(providers[provider].calendar + ' · ' + (result.status === 'rejected' ? message(result.reason) : 'Kalenderdaten konnten nicht gelesen werden.'));
+        }
+      }
+      state.events = events;
+      state.calendarErrors = errors;
+      state.calendarShowingOld = showingOld;
+      state.calendarLoading = false;
+      state.eventsLoaded = true;
+      state.calendarAttemptAt = Date.now();
+      activeCalendarRead = null;
+      update(calendarViews);
+      return !errors.length;
+    });
+    update(calendarViews);
+    return activeCalendarRead;
   }
   async function loadRecentSleep() {
     if (Date.now() - recentSleepAt < 5 * 60000) return;
@@ -187,7 +236,7 @@ export function makeConnections(ctx) {
     if (!['Übersicht', 'Tagesbrief', 'Kalender', 'Meine Woche', 'Verbindungen', 'Posteingang', 'Terminprüfung', 'Google Drive'].includes(view)) return;
     status();
     if (view === 'Posteingang') ensureMail();
-    if (['Übersicht','Tagesbrief','Kalender','Meine Woche'].includes(view)) agenda();
+    refreshVisibleAgenda();
   }
   function consumeReturn() {
     const url = new URL(location.href);
@@ -284,6 +333,9 @@ export function makeConnections(ctx) {
           state.mail = initialMail();
         }
         ++calendarSerial;
+        pendingCalendar.clear();
+        activeCalendarRead = null;
+        state.calendarAttemptAt = null;
         if (ctx.calendar().source === provider) ctx.calendar().source = '';
         state.events = state.events.filter(event => event.provider !== provider);
         state.eventsKey = '';
@@ -455,5 +507,5 @@ export function makeConnections(ctx) {
   }
   function search(form) { loadMail(String(new FormData(form).get('query') || '').trim()); }
   function range(element) { state.healthRange = element.value; update(); }
-  return { state, reset, status, agenda, authorize, showMailImport, loadRecentSleep, activate, consumeReturn, click: handleClick, search, range };
+  return { state, reset, status, agenda, calendarFresh, refreshVisibleAgenda, authorize, showMailImport, loadRecentSleep, activate, consumeReturn, click: handleClick, search, range };
 }

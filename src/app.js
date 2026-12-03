@@ -199,13 +199,13 @@ function sleepCheckIn(now = new Date()) {
   if (!state.verified || !isSleepPlanningTime(now)) return null;
   const settings = sleepPreferences(state.session?.user);
   if (!settings.enabled) return null;
-  const { accounts, calendarLoading, calendarErrors, events, eventsKey, eventsLoaded } = connected.state;
+  const { accounts, events, eventsKey } = connected.state;
   const [from, through] = eventsKey.split('|');
   const morning = sleepMorningDate(now);
   const hasExternalCalendar = Object.keys(providers).some(key => accounts?.[key]?.connected);
   const calendarIncomplete = !lastSync || Boolean(state.error) || !accounts ||
-    (hasExternalCalendar && (!eventsLoaded || calendarLoading || calendarErrors.length > 0 || from > morning || through < morning));
-  const agenda = displayedAgenda(state.rows, events);
+    (hasExternalCalendar && (!connected.calendarFresh(now.getTime()) || from > morning || through < morning));
+  const agenda = displayedAgenda(state.rows, calendarIncomplete ? [] : events);
   const plan = planSleep(agenda, settings, now, sleepMorning(state.session?.user, now));
   // Never save or present an inferred wake time as if it were already confirmed.
   const candidate = plan.status === 'question' && !calendarIncomplete && plan.first?.kind === 'Schicht' && plan.suggestedWake ?
@@ -232,7 +232,7 @@ function mainView(sleep) {
   });
   if (state.view === 'Tagesbrief') {
     const suggestions = daily.state.suggestions.length;
-    const ready = !state.loading && !connected.state.calendarLoading && lastSync > 0;
+    const ready = !state.loading && !connected.state.calendarLoading && !connected.state.calendarShowingOld && lastSync > 0;
     const snapshot = ready ? briefingSnapshot(state.rows, connected.state.events, suggestions) : null;
     if (snapshot) queueMicrotask(() => { if (state.verified && state.view === 'Tagesbrief') briefing.refresh(snapshot); });
     return dailyDetails(state.rows, state.loading, connected.state, {
@@ -730,16 +730,25 @@ mobileMedia.addEventListener('change', () => {
   }
 });
 window.addEventListener('beforeinstallprompt', event => { event.preventDefault(); installPrompt = event; });
-window.addEventListener('online', () => sync());
+window.addEventListener('online', () => {
+  if (state.verified && !document.hidden) connected.refreshVisibleAgenda();
+  sync();
+});
 window.addEventListener('offline', () => {
   state.error = 'Offline. Änderungen benötigen eine Internetverbindung.';
   if (state.verified && !dialog.open) render();
 });
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && state.verified && Date.now() - lastSync > 15_000) sync();
+  if (document.hidden || !state.verified) return;
+  connected.refreshVisibleAgenda();
+  if (Date.now() - lastSync > 15_000) sync();
 });
 setInterval(() => {
-  if (!document.hidden && state.verified && !dialog.open) sync();
+  if (document.hidden || !state.verified || dialog.open) return;
+  // Keep the evening sleep card usable if Home stays open. The agenda's cache limits provider reads.
+  if (state.view === 'Übersicht' && isSleepPlanningTime() &&
+      sleepPreferences(state.session?.user).enabled) connected.refreshVisibleAgenda();
+  sync();
 }, 60_000);
 db.auth.onAuthStateChange((event, session) => {
   if (event === 'SIGNED_OUT') setTimeout(() => { if (state.session) acceptSession(null); }, 0);
