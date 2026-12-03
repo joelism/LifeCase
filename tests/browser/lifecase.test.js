@@ -122,13 +122,14 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
               id:'availability-'+i,provider:'microsoft',date,endDate:date,time,endTime,title,busy,
             }))});
           }
-          if (['calendar-stale','calendar-error'].includes(homeFixture)) return json(route,{events:[{
+          if (['calendar-stale','calendar-error','briefing-cache'].includes(homeFixture)) return json(route,{events:[{
             id:'outlook-morning',provider:'microsoft',date:'2026-12-03',endDate:'2026-12-03',time:outlookTime,endTime:outlookTime.slice(0,2)+':45',title:'Outlook-Termin am Morgen',
           }]});
           return json(route,{events:agendaFixture?[{id:'outlook-appointment',provider:'microsoft',date:day,endDate:day,time:'09:00',endTime:'09:30',title:'Bestätigter Termin'}]:[]});
         }
         case 'assistant-status': return json(route,{available:true});
-        case 'assistant-briefing': briefingCalls.push(p); return json(route,{action:'briefing',text:'Dein Überblick.',help:''});
+        case 'assistant-briefing': briefingCalls.push(p); return json(route,{action:'briefing',
+          text:homeFixture==='briefing-cache' ? 'Erster Eintrag: '+p.briefing.days[1].firstTime : 'Dein Überblick.',help:''});
         case 'mail': return json(route,{rows:[],next:''});
         case 'assistant': {
           AI.push(p.messages);
@@ -597,4 +598,22 @@ test('day and week keep free Outlook slots visible without warnings', async t =>
   await check('.focus-timeline > li');
   await page.getByRole('button',{name:'Zur Wochenansicht'}).click();
   await check('.planner-entry');
+});
+
+
+test('Tagesbrief opens automatically and reuses A when calendar facts return A to B to A', async t=>{
+  const f=await fixture(t,true,false,'briefing-cache');
+  const {page}=f;
+  await page.getByRole('navigation',{name:'Mobile Navigation'}).getByRole('button',{name:'Plan',exact:true}).click();
+  await page.getByRole('button',{name:'Tagesbrief',exact:true}).click();
+  await page.getByText('Erster Eintrag: 08:00',{exact:true}).waitFor();
+  const move=async (utc, time, first)=>{
+    f.setOutlook(time);
+    await page.clock.setFixedTime(new Date(utc));
+    await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+    await page.getByText('Erster Eintrag: '+first,{exact:true}).waitFor();
+  };
+  await move('2026-12-02T21:35:00Z','11:30','10:30');
+  await move('2026-12-02T21:41:00Z','08:00','08:00');
+  assert.deepEqual(f.briefingCalls.map(c=>c.briefing.days[1].firstTime),['08:00','10:30']);
 });

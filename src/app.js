@@ -234,7 +234,12 @@ function mainView(sleep) {
     const suggestions = daily.state.suggestions.length;
     const ready = !state.loading && !connected.state.calendarLoading && !connected.state.calendarShowingOld && lastSync > 0;
     const snapshot = ready ? briefingSnapshot(state.rows, connected.state.events, suggestions) : null;
-    if (snapshot) queueMicrotask(() => { if (state.verified && state.view === 'Tagesbrief') briefing.refresh(snapshot); });
+    if (snapshot) {
+      const epoch = state.epoch;
+      queueMicrotask(() => {
+        if (epoch === state.epoch && state.verified && state.view === 'Tagesbrief') briefing.refresh(snapshot);
+      });
+    }
     return dailyDetails(state.rows, state.loading, connected.state, {
       suggestions, commitments: followups.summary(), briefing: snapshot ? briefing.view(snapshot) : '',
       sleep: sleep ? renderSleepPlan(sleep, connected.state.recentSleep) : '',

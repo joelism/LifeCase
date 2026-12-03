@@ -49,31 +49,56 @@ export function briefingSnapshot(rows, events, suggestions = 0, now = new Date()
   return { options, facts: { day, days, overdue, openTasks, reminders, expiring, suggestions, actions: Object.keys(options) } };
 }
 
-export function makeDailyBriefing(ctx) {
-  let requested = '';
-  let result = null;
-  let busy = false;
-  let retryAt = 0;
-  function reset() { requested = ''; result = null; busy = false; retryAt = 0; }
-  async function refresh(snapshot) {
-    const signature = JSON.stringify(snapshot.facts);
-    if (busy || (signature === requested && (result || Date.now() < retryAt))) return;
-    requested = signature;
-    retryAt = Date.now() + 5 * 60000;
-    busy = true;
-    result = null;
+const retryMs = 5 * 60_000;
+const maxBriefings = 8;
+export function makeDailyBriefing(ctx, {
+  request = facts => connection('assistant-briefing', { briefing:facts }),
+  now = Date.now,
+} = {}) {
+  let scope;
+  function reset() { scope = undefined; }
+  function current(snapshot) {
+    const owner = ctx.owner();
     const epoch = ctx.epoch();
+    const day = today(new Date(now()));
+    if (!owner || snapshot.facts.day !== day) return null;
+    if (!scope || scope.owner !== owner || scope.epoch !== epoch || scope.day !== day) {
+      scope = { owner, epoch, day, cache:new Map(), busy:false };
+    }
+    return scope;
+  }
+  const remember = (cache, key, entry) => {
+    cache.delete(key);
+    cache.set(key,entry);
+    if (cache.size > maxBriefings) cache.delete(cache.keys().next().value);
+  };
+  async function refresh(snapshot) {
+    const active = current(snapshot);
+    if (!active || active.busy) return;
+    const signature = JSON.stringify(snapshot.facts);
+    const previous = active.cache.get(signature);
+    if (previous?.result || now() < (previous?.retryAt ?? 0)) {
+      remember(active.cache,signature,previous);
+      return;
+    }
+    active.busy = true;
     try {
-      const response = await connection('assistant-briefing', { briefing: snapshot.facts });
-      if (epoch === ctx.epoch() && response.action === 'briefing' && typeof response.text === 'string') result = response;
+      const response = await request(snapshot.facts);
+      if (scope === active && current(snapshot) === active && response?.action === 'briefing' &&
+          typeof response.text === 'string' && response.text.trim()) {
+        remember(active.cache,signature,{ result:response });
+      }
     } catch { /* The calendar and concrete suggestions still use local data. */ }
     finally {
-      if (epoch === ctx.epoch()) { busy = false; if (ctx.view() === 'Tagesbrief') ctx.render(); }
+      if (scope === active && current(snapshot) === active) {
+        if (!active.cache.get(signature)?.result) remember(active.cache,signature,{ retryAt:now() + retryMs });
+        active.busy = false;
+        if (ctx.view() === 'Tagesbrief') ctx.render();
+      }
     }
   }
   function view(snapshot) {
-    const signature = JSON.stringify(snapshot.facts);
-    const brief = requested === signature ? result : null;
+    const brief = current(snapshot)?.cache.get(JSON.stringify(snapshot.facts))?.result;
     const { days, overdue, expiring, reminders, suggestions } = snapshot.facts;
     const summary = days.map(item => [
       item.appointments ? item.appointments + (item.appointments === 1 ? ' Termin' : ' Termine') : '',
