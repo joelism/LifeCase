@@ -4,7 +4,9 @@ import { meetingContext, meetingDraft, validMeetingDate } from '../src/meeting-r
 
 test('separates material, explicit commitments and own tasks without inventing dates', () => {
   const draft = meetingDraft('Notizen: Heute erste Rückmeldung\nVereinbarung: Weiter wie besprochen\nAufgabe: Unterlagen schicken bis 10.12.2026\n- Mail prüfen bis Freitag\n- Rückruf bis 13.12.2026 oder 14.12.2026\n- Abgabe evtl. bis 10.12.2026\n- Nie am 31.02.2027\nNotizen: Team war anwesend\nIch rufe noch beim Büro an','2026-12-02');
-  assert.equal(draft.notes,'Heute erste Rückmeldung\nTeam war anwesend');
+  assert.match(draft.notes,/Heute erste Rückmeldung/);
+  assert.match(draft.notes,/Unterlagen schicken bis 10.12.2026/);
+  assert.match(draft.notes,/Team war anwesend/);
   assert.equal(draft.agreements,'Weiter wie besprochen');
   assert.deepEqual(draft.tasks.map(x=>x.due),['2026-12-10','','','','','']);
   assert.deepEqual(draft.tasks.map(x=>x.dateQuestion),[false,true,true,true,false,false]);
@@ -31,6 +33,15 @@ test('dossier context omits unrelated, archived and future items', () => {
 
 test('dictated sentences with inserted punctuation keep separate own tasks', () => {
   const draft = meetingDraft('Notizen: Rückmeldung war positiv. Ich sende die Formulare bis 16.12.2026. Ich frage das Büro an.', '2026-12-02');
-  assert.equal(draft.notes,'Rückmeldung war positiv.');
+  assert.match(draft.notes,/^Rückmeldung war positiv\./);
+  assert.match(draft.notes,/Ich sende die Formulare/);
   assert.deepEqual(draft.tasks.map(x=>x.due),['2026-12-16','']);
+});
+
+
+test('third-party and uncertain commitments remain in the protocol; closed work produces no draft task', () => {
+  const draft=meetingDraft('Aufgaben\nNora bestätigt den Termin bis 10.12.2026\nLuca fragt die Ausbildungsleitung bis 11.12.2026\nIch schicke meinen Entwurf bis 12.12.2026\nIch muss die Liste nicht mehr schicken\nIch habe die Mail bereits geschickt\n- [x] Versand prüfen bis 13.12.2026\nIch kläre den Termin vielleicht bis 13.12.2026','2026-12-03');
+  assert.deepEqual(draft.tasks.map(x=>[x.due,x.mine]),[['2026-12-10',false],['2026-12-11',false],['2026-12-12',true],['',false]]);
+  for (const evidence of ['Nora bestätigt den Termin bis 10.12.2026','Luca fragt die Ausbildungsleitung bis 11.12.2026','nicht mehr schicken','bereits geschickt']) assert.ok(draft.notes.includes(evidence));
+  assert.equal(meetingDraft('Notizen: Rückmeldung gut. Ich kläre morgen, wer die Freigabe erteilt.','2026-12-03').tasks[0].mine,true);
 });

@@ -150,6 +150,7 @@ export function makePlanner(ctx) {
       review.innerHTML = !draft ? '<p class="hint">Der Entwurf wird erst beim Speichern übernommen.</p>' :
         '<div class="form-grid">' + field('protocolNotes','Gesprächsprotokoll',draft.notes) +
         field('agreements','Vereinbarungen',draft.agreements) + '</div><fieldset class="links-control"><legend>Aufgaben zur Prüfung</legend>' +
+        '<p class="hint">Nur klar eigene, offene Aufgaben sind vorausgewählt. Andere Zusagen bleiben im Protokoll. Du kannst bewusst eine eigene Erinnerung daraus machen.</p>' +
         '<div data-meeting-tasks></div><button type="button" class="button" data-meeting-task-add>' +
         icon('plus',17) + 'Aufgabe ergänzen</button></fieldset>';
       draft?.tasks.forEach(addTask);
@@ -161,7 +162,9 @@ export function makePlanner(ctx) {
       row.className = 'form-grid';
       row.dataset.meetingTask = '';
       row.dataset.evidence = task.source || '';
-      row.innerHTML = '<label class="check wide"><input type="checkbox" name="meetingTaskSelected" checked> Aufgabe übernehmen</label>' +
+      row.innerHTML = '<label class="check wide"><input type="checkbox" name="meetingTaskSelected"' +
+        (!task.source || task.mine ? ' checked' : '') + '> Als eigene Aufgabe übernehmen</label>' +
+        (task.source && !task.mine ? '<p class="hint wide">Zuständigkeit prüfen: Nicht als deine Aufgabe vorausgewählt.</p>' : '') +
         '<label class="input-wrap">Aufgabe<input name="meetingTaskTitle" maxlength="180" value="' + esc(task.title || '') + '"></label>' +
         '<label class="input-wrap">Frist (optional)<input type="date" name="meetingTaskDate" value="' + esc(task.due || '') + '"></label>' +
         (task.source ? '<p class="hint wide">Aus deiner Notiz: «' + esc(task.source) + '»</p>' : '') +

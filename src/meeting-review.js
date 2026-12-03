@@ -28,14 +28,16 @@ export function meetingContext(rows, source, preparation) {
   return {cases, evidence, open};
 }
 
-const taskHeader = /^(?:aufgaben?|to[- ]?dos?|nächste schritte|mein(?:e)? nächst(?:e|en) schritt(?:e)?|ich erledige)\s*:\s*(.*)$/iu;
+const taskHeader = /^(?:(?:meine )?aufgaben?|to[- ]?dos?|nächste schritte|mein(?:e)? nächst(?:e|en) schritt(?:e)?|ich erledige)\s*(?::\s*(.*))?$/iu;
 const agreementHeader = /^(?:vereinbarung(?:en)?|beschluss|beschlüsse|abgemacht|entschieden)\s*:\s*(.*)$/iu;
 const notesHeader = /^(?:notizen|gesprächsnotizen|besprochen|protokoll)\s*:\s*(.*)$/iu;
-const ownedAction = /^ich (?:werde|muss|soll|schicke|sende|reiche|frage|rufe|prüfe|erledige|vereinbare|organisiere|bringe)\b/iu;
+const ownedAction = /^ich (?:werde|muss|soll|schicke|sende|reiche|frage|rufe|prüfe|kläre|erledige|vereinbare|organisiere|bringe|kümmere|bestätige)\b/iu;
+const closedAction = /^(?:\[(?:x|✓)\]\s*|(?:erledigt|abgesagt|storniert|entfällt|abgeschlossen)\s*:)|\b(?:abgesagt|storniert|entfällt|erledigt|abgeschlossen)\s*[.!]?$|\b(?:muss|soll)\b[^.!?]*\bnicht mehr\s+(?!(?:als|so|kosten|dauern)\b)|^ich (?:habe|hab|bin)\b.*\b(?:geschickt|gesendet|eingereicht|erledigt|abgegeben|informiert|angerufen|bestätigt|abgesagt|abgeschlossen)\s*[.!]?$/iu;
+const uncertainOwnership = /\b(?:wir|vielleicht|möglicherweise|falls|wenn|voraussichtlich|eventuell|könnte|müsste|sollte|stattdessen)\b|\?/iu;
 const dueMarker = /\b(?:bis(?:\s+(?:zum|am|spätestens))?|spätestens(?:\s+(?:am|bis))?|fällig(?:lichkeit)?\s*(?:am|:)|terminfrist\s*:)\s*/giu;
 const ambiguous = /\b(?:oder|alternativ|voraussichtlich|möglicherweise|eventuell|evtl|vielleicht|falls|ungefähr|frühestens|in etwa|noch nicht sicher)\b|\?/iu;
 
-function taskFrom(line, reference) {
+function taskFrom(line, reference, mine) {
   const dateMentions = readDates(line, reference);
   const markers = [...line.matchAll(dueMarker)];
   const possibilities = markers.flatMap(marker => {
@@ -47,12 +49,12 @@ function taskFrom(line, reference) {
   const certain = possibilities.length === 1 && dateMentions.length === 1 && !ambiguous.test(line) ? possibilities[0] : null;
   return {title: clean(line,180), due: certain?.date ?? '', dueEvidence: certain?.evidence ?? '',
     dateQuestion: Boolean(!certain && markers.length),
-    source: clean(line,500)};
+    source: clean(line,500), mine};
 }
 
 /** Turn entered notes into reversible suggestions. A deadline requires a clear cue and full date, never a guessed year. */
 export function meetingDraft(raw, onDate) {
-  const lines = clean(raw,12000).split(/[\r\n]+|(?<=[.!?])\s+(?=(?:notizen|gesprächsnotizen|besprochen|protokoll|vereinbarung(?:en)?|abgemacht|beschluss|beschlüsse|aufgaben?|to[- ]?dos?|nächste schritte)\s*:|ich (?:werde|muss|soll|schicke|sende|reiche|frage|rufe|prüfe|erledige|vereinbare|organisiere|bringe)\b)/iu).map(s => s.trim().replace(/^(?:[-*•]|\d+[.)])\s+/u,'')).filter(Boolean);
+  const lines = clean(raw,12000).split(/[\r\n]+|(?<=[.!?])\s+(?=(?:notizen|gesprächsnotizen|besprochen|protokoll|vereinbarung(?:en)?|abgemacht|beschluss|beschlüsse|aufgaben?|to[- ]?dos?|nächste schritte)\s*:|ich (?:werde|muss|soll|schicke|sende|reiche|frage|rufe|prüfe|kläre|erledige|vereinbare|organisiere|bringe|kümmere|bestätige)\b)/iu).map(s => s.trim().replace(/^(?:[-*•]|\d+[.)])\s+/u,'')).filter(Boolean);
   const reference = validMeetingDate(onDate) ? new Date(onDate + 'T12:00:00Z') : new Date();
   const tasks = [], agreements = [], notes = [];
   let mode = 'notes';
@@ -63,8 +65,11 @@ export function meetingDraft(raw, onDate) {
       line = header[1];
     }
     if (!line) continue;
-    if (mode === 'tasks' || ownedAction.test(line)) tasks.push(taskFrom(line,reference));
-    else if (mode === 'agreements') agreements.push(line);
+    const owned = ownedAction.test(line);
+    const closed = closedAction.test(line);
+    if (!closed && (mode === 'tasks' || owned)) tasks.push(taskFrom(line,reference, owned && !uncertainOwnership.test(line)));
+    // Keep the wording (including external owners and dates) independently of what becomes a calendar task.
+    if (mode === 'agreements') agreements.push(line);
     else notes.push(line);
   }
   return {
