@@ -276,3 +276,76 @@ test('a dossier can cite the exact selected legacy PDF without reading other fil
   assert.equal(await f.page.getByText(/22\.12\.2026/).count(),0);
   assert.ok(reads().every(path=>![a.path,other.path,modern.path].includes(path)));
 });
+
+async function openSelectedPdf(f,name,doc) {
+  await f.page.locator('#drive-local input[type=file]').setInputFiles({
+    name,mimeType:'application/pdf',buffer:Buffer.from(doc.output('arraybuffer')),
+  });
+  await f.page.getByRole('button',{name:'Datei öffnen',exact:true}).click();
+  await f.page.getByRole('button',{name:'Frage zum Dokument'}).click();
+}
+
+async function photographedPage(page) {
+  return page.evaluate(()=>{
+    const canvas=document.createElement('canvas');
+    canvas.width=900; canvas.height=120;
+    const ctx=canvas.getContext('2d');
+    ctx.fillStyle='white'; ctx.fillRect(0,0,900,120);
+    ctx.fillStyle='black'; ctx.font='30px sans-serif';
+    ctx.fillText('Bitte den Mitgliedsausweis bis 26.12.2026 einreichen.',10,60);
+    return canvas.toDataURL('image/png');
+  });
+}
+
+test('PDF questions report a scanned page inside an otherwise readable file without renumbering citations',async t=>{
+  const f=await fixture(t);
+  await f.go('Google Drive');
+  const image=await photographedPage(f.page);
+  const doc=new jsPDF();
+  doc.text('Deckblatt zu Unterlagen',20,20);
+  doc.addPage().addImage(image,'PNG',20,20,160,22);
+  doc.addPage().text('Bitte reichen Sie den Fahrtkostenbeleg bis 17.12.2026 ein.',20,20);
+  await openSelectedPdf(f,'Gemischter Scan.pdf',doc);
+  await f.question('Bis wann muss ich den Mitgliedsausweis einreichen?');
+  await f.page.getByText(/keine passende Belegstelle/).waitFor();
+  await f.page.getByText(/Ohne auslesbaren Text: Seite 2\./).waitFor();
+  await f.page.getByText(/betreffende Seite einzeln als Bild scannen/).waitFor();
+  assert.equal(await f.page.getByText(/26\.12\.2026/).count(),0);
+  await f.question('Bis wann muss ich den Fahrtkostenbeleg einreichen?');
+  await f.page.getByText('Gemischter Scan.pdf · Seite 3',{exact:true}).waitFor();
+  await f.page.getByText(/Ohne auslesbaren Text: Seite 2\./).waitFor();
+  assert.ok(f.calls.every(c=>c.action!=='assistant-reading'&&c.action!=='drive-file'));
+});
+
+test('an image-only PDF is distinguished from a text search that found no match',async t=>{
+  const f=await fixture(t);
+  await f.go('Google Drive');
+  const doc=new jsPDF();
+  const image=await photographedPage(f.page);
+  doc.addImage(image,'PNG',20,20,160,22);
+  doc.addPage().addImage(image,'PNG',20,20,160,22);
+  await openSelectedPdf(f,'Fotos.pdf',doc);
+  await f.question('Bis wann muss ich den Mitgliedsausweis einreichen?');
+  await f.page.getByText('Aus den ausgewählten Quellen konnte ich keinen Text für deine Frage lesen.',{exact:true}).waitFor();
+  await f.page.getByText(/Ohne auslesbaren Text: Seiten 1, 2\./).waitFor();
+  assert.equal(await f.page.getByText(/keine passende Belegstelle/).count(),0);
+});
+
+test('PDF questions label both truncated text and pages past the search limit',async t=>{
+  const f=await fixture(t);
+  await f.go('Google Drive');
+  const doc=new jsPDF();
+  doc.setFontSize(2);
+  for(let i=0;i<190;i++) {
+    doc.text('Text zur Ablage ohne Bezug. '.repeat(4),12,12+i*1.3);
+  }
+  doc.setFontSize(11);
+  doc.text('Bitte reichen Sie den Mitgliedsausweis bis 26.12.2026 ein.',14,274);
+  for(let i=2;i<=26;i++) doc.addPage().text(i===26?
+    'Bitte reichen Sie den Mitgliedsausweis bis 28.12.2026 ein.' : 'Ablage ohne Bezug.',20,20);
+  await openSelectedPdf(f,'Langes Dokument.pdf',doc);
+  await f.question('Bis wann muss ich den Mitgliedsausweis einreichen?');
+  await f.page.getByText(/keine passende Belegstelle/).waitFor();
+  await f.page.getByText(/Text nur teilweise durchsucht: Seite 1\. Nur die ersten 25 von 26 Seiten geprüft\./).waitFor();
+  assert.equal(await f.page.getByText(/26\.12\.2026|28\.12\.2026/).count(),0);
+});

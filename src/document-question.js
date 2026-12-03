@@ -46,6 +46,24 @@ async function selectedTexts(source) {
   return { ...source, text:(await blob.text()).slice(0,42000) };
 }
 
+function coverageNotes(sources) {
+  const notes=sources.flatMap(({ label, coverage })=>{
+    if (!coverage) return [];
+    const {inspected,total,emptyPages,truncatedPages,failedPages}=coverage;
+    const pageLabel=pages=>[pages.length===1?'Seite':'Seiten',pages.join(', ')].join(' ');
+    const details=[
+      emptyPages.length && 'Ohne auslesbaren Text: '+pageLabel(emptyPages)+'.',
+      truncatedPages.length && 'Text nur teilweise durchsucht: '+pageLabel(truncatedPages)+'.',
+      failedPages.length && 'Nicht lesbar: '+pageLabel(failedPages)+'.',
+      inspected<total && 'Nur die ersten '+inspected+' von '+total+' Seiten geprüft.',
+    ].filter(Boolean);
+    return details.length ? ['<li><strong>'+esc(label)+'</strong>: '+esc(details.join(' '))+'</li>'] : [];
+  });
+  return notes.length ? '<div class="hint"><p><strong>Nicht vollständig durchsuchte PDFs</strong></p><ul>'+notes.join('')+'</ul>'+
+    (sources.some(item=>item.coverage?.emptyPages.length) ?
+      '<p>Bei Bildseiten kannst du die betreffende Seite einzeln als Bild scannen.</p>' : '')+'</div>' : '';
+}
+
 export function openDocumentQuestion(ctx, sources, { question = '', scope = '' } = {}) {
   if (!sources.length) { ctx.notify('Es gibt keine lesbaren verknüpften Quellen. Wähle in LifeCase oder Google Drive ein Dokument.'); return; }
   const listed=sources.filter(Boolean).slice(0,40);
@@ -69,7 +87,7 @@ export function openDocumentQuestion(ctx, sources, { question = '', scope = '' }
       if (ctx.epoch()!==epoch || !form.isConnected) return;
       try {
         const item=await selectedTexts(source);
-        if (item.text?.trim() || item.pages?.length) loaded.push(item);
+        if (item.text?.trim() || Array.isArray(item.pages)) loaded.push(item);
         else unavailable.push(source.label);
       } catch {
         unavailable.push(source.label);
@@ -92,9 +110,11 @@ export function openDocumentQuestion(ctx, sources, { question = '', scope = '' }
             item.source.local?'<button type="button" class="button" data-evidence-local>Datei öffnen</button>':'')+
           '</article>';
       }).join(''):
-      '<p>In den lesbaren, ausgewählten Quellen habe ich keine passende Belegstelle gefunden. Stelle eine konkretere Frage oder wähle eine weitere Quelle.</p>')+
-      (unavailable.length?'<p class="hint">Nicht lesbar: '+esc(unavailable.join(', '))+'. Bei gescannten PDFs ohne Textschicht kannst du die betreffende Seite als Bild scannen.</p>':'')+
-      (loaded.some(item=>item.limited)?'<p class="hint">Bei langen PDFs wurden nur die ersten 25 Seiten durchsucht.</p>':'')+'</div>';
+      (loaded.some(item=>item.text?.trim() || item.pages?.length) ?
+        '<p>Im durchsuchten Text habe ich keine passende Belegstelle gefunden. Stelle eine konkretere Frage oder wähle eine weitere Quelle.</p>' :
+        '<p>Aus den ausgewählten Quellen konnte ich keinen Text für deine Frage lesen.</p>'))+
+      coverageNotes(loaded)+
+      (unavailable.length?'<p class="hint">Nicht lesbar: '+esc(unavailable.join(', '))+'.</p>':'')+'</div>';
   }
 
   form.addEventListener('click',async event=>{
