@@ -39,6 +39,7 @@ async function fixture(t,drive=false,stored=[],driveList=null,legacy=[]) {
   const context=await browser.newContext({viewport:{width:390,height:844},timezoneId:'Europe/Zurich',serviceWorkers:'block'});
   t.after(()=>context.close());
   const calls=[];
+  let reserved;
   await context.route('**/*',async route=>{
     const req=route.request(), u=new URL(req.url());
     if (req.method()==='OPTIONS') return route.fulfill({status:204,headers});
@@ -51,8 +52,24 @@ async function fixture(t,drive=false,stored=[],driveList=null,legacy=[]) {
     if (u.hostname!=='gmulchykvjxkbpcfnspg.supabase.co') return route.abort();
     if(u.pathname==='/auth/v1/token') return json(route,login);
     if(u.pathname==='/auth/v1/user') return json(route,user);
+    if(u.pathname==='/rest/v1/lifecase_records' && req.method()==='POST') {
+      const {section,fields}=req.postDataJSON();
+      calls.push({action:'record-write',section,fields});
+      return json(route,row('20000000-0000-4000-8000-000000000010',section,fields.title,fields));
+    }
+    if(u.pathname==='/rest/v1/lifecase_files' && req.method()==='POST') {
+      reserved={id:'30000000-0000-4000-8000-000000000010',path:'fixture-expiry',...req.postDataJSON()};
+      return json(route,reserved);
+    }
+    if(u.pathname==='/rest/v1/lifecase_files' && req.method()==='PATCH' && reserved) {
+      return json(route,[{...reserved,...req.postDataJSON()}]);
+    }
     if(u.pathname==='/rest/v1/lifecase_records') return json(route,[...rows,...legacy.map(f=>f.row)]);
     if(u.pathname==='/rest/v1/lifecase_files') return json(route,stored.map(({bytes,...file})=>file));
+    if(u.pathname.startsWith('/storage/v1/') && req.method()==='POST' && reserved && u.pathname.endsWith('/fixture-expiry')) {
+      calls.push({action:'original-write',file:reserved.original_name,sha:reserved.sha256,record:reserved.record_id});
+      return json(route,{Key:reserved.path});
+    }
     if(u.pathname.startsWith('/storage/v1/')) {
       const file=[...stored,...legacy].find(f=>u.pathname.endsWith('/'+f.path));
       if (!file) return route.abort();
@@ -348,4 +365,45 @@ test('PDF questions label both truncated text and pages past the search limit',a
   await f.page.getByText(/keine passende Belegstelle/).waitFor();
   await f.page.getByText(/Text nur teilweise durchsucht: Seite 1\. Nur die ersten 25 von 26 Seiten geprüft\./).waitFor();
   assert.equal(await f.page.getByText(/26\.12\.2026|28\.12\.2026/).count(),0);
+});
+
+test('selected PDF expiry uses date evidence, requires review and saves the original to the prescription',async t=>{
+  const f=await fixture(t,false);
+  const doc=new jsPDF();
+  doc.text('Rezept',20,20);
+  doc.text('Ausgestellt am 01.12.2026',20,32);
+  doc.text('Gültig bis 31.01.2027',20,44);
+  const buffer=Buffer.from(doc.output('arraybuffer'));
+  await f.go('Google Drive');
+  await f.page.locator('#drive-local input').setInputFiles({name:'Rezept.pdf',mimeType:'application/pdf',buffer});
+  await f.page.getByRole('button',{name:'Datei öffnen',exact:true}).click();
+  await f.page.getByRole('button',{name:'Ablaufdatum prüfen'}).click();
+  await f.page.getByText(/Seite 1: Gültig bis 31.01.2027/).waitFor();
+  await f.page.getByText(/Erinnerung beginnt am 31.12.2026/).waitFor();
+  assert.equal(f.calls.some(e=>e.action.endsWith('-write')),false);
+  await f.page.getByRole('button',{name:'Rezept prüfen'}).click();
+  assert.equal(await f.page.locator('[name=validFrom]').inputValue(),'');
+  assert.equal(await f.page.locator('[name=validUntil]').inputValue(),'2027-01-31');
+  await f.page.getByRole('button',{name:'Speichern',exact:true}).click();
+  await f.page.getByText('Rezept.pdf',{exact:true}).waitFor();
+  const [record,original]=f.calls.filter(e=>e.action.endsWith('-write'));
+  assert.equal(record.section,'Rezepte');
+  assert.equal(record.fields.expiryReminder,'month');
+  assert.equal(original.record,'20000000-0000-4000-8000-000000000010');
+  assert.equal(original.sha,createHash('sha256').update(buffer).digest('hex'));
+  assert.equal(f.calls.some(e=>e.action==='drive-file'||e.action==='assistant-reading'),false);
+});
+
+test('generic expiry pasted into scan does not become a meeting or force a document type',async t=>{
+  const f=await fixture(t,false);
+  await f.go('Scannen');
+  await f.page.getByRole('button',{name:'Dokument scannen',exact:true}).click();
+  await f.page.getByLabel('Text einfügen').fill('Die Bescheinigung ist gültig bis 31.01.2027.');
+  await f.page.getByRole('button',{name:'Texterkennung starten'}).click();
+  await f.page.getByRole('button',{name:'Als Arztzeugnis erfassen'}).waitFor();
+  await f.page.getByRole('button',{name:'Als Rezept erfassen'}).waitFor();
+  await f.page.getByRole('button',{name:'Dokument anders ablegen'}).click();
+  await f.page.getByRole('heading',{name:'Dokument und Angaben prüfen'}).waitFor();
+  assert.equal(await f.page.locator('[data-scan-kind="Termin"]').count(),0);
+  assert.equal(f.calls.some(e=>e.action==='record-write'),false);
 });

@@ -90,7 +90,7 @@ async function task(control, callback, onError = error => errorAt(dialog, error)
     active.forEach(element => { element.disabled = false; });
   }
 }
-export function editRecord(section, row, ctx, initial = {}) {
+export function editRecord(section, row, ctx, initial = {}, intake = {}) {
   const info = sections[section];
   const todayDefault = today();
   const legacy = row && legacyChatAppointment(row);
@@ -99,6 +99,8 @@ export function editRecord(section, row, ctx, initial = {}) {
   const seeds = { date: ['Chronik','Kalender','Gespräche'].includes(section) ? todayDefault : '', validFrom: todayDefault, ...initial };
   const form = openDialog(row ? info.noun + ' bearbeiten' : info.create, '<div class="form-grid">' + info.fields.map(field => input(field,
     row ? initial[field.key] ?? proposed[field.key] ?? (value(row, field.key) || field.initial || '') : seeds[field.key] ?? field.initial ?? '', ctx.rows(), row)).join('') +
+    (intake.originals?.length ? '<p class="hint wide">Original wird beim Speichern angehängt: ' +
+      esc(intake.originals.map(file=>file.name).join(', ')) + '</p>' : '') +
     '<label class="input-wrap wide">Originaldateien<input type="file" name="originals" multiple><span class="hint">Bis zu 25 MB pro Datei.</span></label>' +
     errorBox + '</div>', button('Abbrechen', 'close') + '<button type="submit" class="button primary">' + icon('check', 18) + 'Speichern</button>', true).querySelector('form');
   if (section === 'Kalender') {
@@ -114,7 +116,7 @@ export function editRecord(section, row, ctx, initial = {}) {
     try {
       fields = readFields(form, info, row);
       if (legacy) fields.chatVersion = 2;
-      originals = [...form.elements.originals.files];
+      originals = [...(intake.originals ?? []), ...form.elements.originals.files];
       if (originals.some(file => file.size > MAX_FILE)) throw userError('Eine Originaldatei darf höchstens 25 MB gross sein.');
       if (originals.some(file => file.name.length > 255)) throw userError('Ein Dateiname darf höchstens 255 Zeichen haben.');
     } catch (error) {

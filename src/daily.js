@@ -1,6 +1,8 @@
 import { archive, findRecord, message, saveImportedMail, saveIntakeRecord, saveRecord, shiftRecords, storeImportedOriginal, userError } from './backend.js';
 import { connection } from './connections-api.js';
 import { dailyData, decideSuggestion, setDailyRules } from './daily-api.js';
+import { documentExpiry, selectedPdfText } from './document-expiry.js';
+import { reviewDocumentExpiry } from './document-expiry-view.js';
 import { buildDecisionInbox, exactMailEvent } from './decision-inbox-model.js';
 import { itemsOf } from './daily-views.js';
 import { closeDialog, errorAt, openDialog, openRecord } from './editor.js';
@@ -166,6 +168,7 @@ export function makeDaily(ctx, getAccounts) {
     const plan = mode === 'plan';
     const body = '<div class="form-grid"><label class="input-wrap wide">Foto aufnehmen<input name="camera" type="file" accept="image/*" capture="environment"></label>' +
       '<label class="input-wrap wide">Foto oder Screenshot auswählen<input name="image" type="file" accept="image/*"></label>' +
+      (plan ? '' : '<label class="input-wrap wide">PDF aus Dateien auswählen<input name="pdf" type="file" accept="application/pdf,.pdf"></label>') +
       input('reference', 'Bezugsdatum', today(), 'required', 'date') +
       (plan ? '<label class="input-wrap">Art des Plans<select name="team"><option value="">Meine Schichten</option><option value="team">Teamplan</option></select></label>' +
         input('employee', 'Name im Teamplan', '', 'maxlength="80" placeholder="Vor- oder Nachname wie im Plan"') : '') +
@@ -177,10 +180,12 @@ export function makeDaily(ctx, getAccounts) {
     onSubmit(form, async fields => {
       const camera = fields.get('camera');
       const image = fields.get('image');
-      const file = camera?.size ? camera : image?.size ? image : null;
+      const pdf = fields.get('pdf');
+      if ([camera,image,pdf].filter(item=>item?.size).length > 1) throw userError('Wähle pro Scan nur eine Datei aus.');
+      const file = camera?.size ? camera : image?.size ? image : pdf?.size ? pdf : null;
       const text = String(fields.get('text') ?? '').trim();
-      if (!file && !text) throw userError('Wähle ein Foto aus oder füge den Text ein.');
-      if (file && file.size > MAX_FILE) throw userError('Das Foto darf höchstens 25 MB gross sein.');
+      if (!file && !text) throw userError('Wähle eine Datei aus oder füge den Text ein.');
+      if (file && file.size > MAX_FILE) throw userError('Die Datei darf höchstens 25 MB gross sein.');
       const reference = String(fields.get('reference') ?? '');
       if (!hasRealDate(reference)) throw userError('Wähle ein gültiges Bezugsdatum.');
       const team = fields.get('team') === 'team';
@@ -190,7 +195,17 @@ export function makeDaily(ctx, getAccounts) {
       const progress = form.querySelector('.scan-progress');
       let warned = '';
       let result = { text, lines: [] };
-      if (file && !text) {
+      let pdfText;
+      if (pdf?.size && !text) {
+        progress.textContent = 'PDF wird auf diesem Gerät gelesen …';
+        try {
+          pdfText = await selectedPdfText(pdf);
+          result.text = pdfText.pages.map(page=>page.text).join('\n');
+          if (!result.text.trim()) warned = 'Das PDF enthält keinen lesbaren Text. Erfasse die Angaben von Hand oder fotografiere die relevante Seite.';
+        } catch {
+          warned = 'Der PDF-Text konnte nicht gelesen werden. Füge den Text ein oder ergänze die Angaben von Hand.';
+        }
+      } else if (file && !text) {
         progress.textContent = 'Texterkennung wird geladen …';
         try {
           const { readPhoto } = await import('./ocr.js');
@@ -216,7 +231,7 @@ export function makeDaily(ctx, getAccounts) {
           const sameDay = shiftChoices(existing,c);
           return sameDay.length && !sameDay.some(e => sameShift(e,c));
         });
-        if (!warned && !conflict && match.automatic) {
+        if (!warned && !conflict && match.automatic && !pdfText) {
           const shifts = incoming.filter(c => !existing.some(e => sameShift(e,c))).map(c => ({
             ...c, title:'Schicht', kind:'Schicht', status:'Offen', location:'',
           }));
@@ -230,12 +245,18 @@ export function makeDaily(ctx, getAccounts) {
         await showScanReview(scan);
         return;
       }
+      const expiry = documentExpiry(pdfText?.pages ?? [{text:result.text}], {
+        filename:file?.name, reference:base, coverage:pdfText?.coverage,
+      });
+      const expiryLines = new Set(expiry?.lines.map(line=>line.slice(0,400)));
       const deadlines = documentDeadlines(result.text, base);
       const lineSet = new Set(deadlines.map(d=>d.evidence));
       const candidates = [...deadlines, ...detectAppointments({ body:result.text, mode:'scan', reference:base })
-        .filter(item => !item.evidence.split(' · ').some(line => lineSet.has(line.slice(0,400))))].slice(0,16);
-      await showScanReview({ plan:false, file, reference, candidates, warned, epoch, result,
+        .filter(item => !item.evidence.split(' · ').some(line => lineSet.has(line.slice(0,400)) || expiryLines.has(line.slice(0,400))))].slice(0,16);
+      const other = () => showScanReview({ plan:false, file, reference, candidates, warned, epoch, result, expiry,
         dossier:scanDossiers(ctx.rows(), result.text, file?.name) });
+      if (expiry) reviewDocumentExpiry(expiry,{file,ctx,other});
+      else await other();
     });
   }
   async function showScanReview(scan) {
@@ -250,12 +271,12 @@ export function makeDaily(ctx, getAccounts) {
       'maxlength="80"') + button('Meine Zeile suchen','scan-find-employee','','search') + '</div>' : '';
     const body = (scan.warned ? '<p class="banner">' + esc(scan.warned) + '</p>' : '') +
       '<p>' + (scan.candidates.length ? 'Prüfe die erkannten Angaben und entferne Einträge, die du nicht übernehmen möchtest.' :
-        'Es wurden keine eindeutigen Angaben erkannt. Du kannst einen Eintrag ergänzen oder das Foto als Dokument ablegen.') + '</p>' +
+        'Es wurden keine eindeutigen Angaben erkannt. Du kannst einen Eintrag ergänzen oder die Originaldatei ablegen.') + '</p>' +
       input('location', scan.plan ? 'Filiale / Ort' : 'Ort', scan.candidates.find(row => row.location)?.location ?? '', 'maxlength="120"') +
       folder + who + '<div id="scan-rows"></div>' + (scan.plan ? '<div id="scan-breaks" aria-live="polite"></div>' : '') +
       '<div class="actions">' + button(scan.plan ? 'Schicht hinzufügen' : 'Termin hinzufügen', 'scan-add-line', '', 'plus') +
       (scan.plan ? '' : button('Frist hinzufügen','scan-add-deadline','','plus')) + '</div>' +
-      (scan.file ? '<label class="check"><input type="checkbox" name="keepOriginal" checked> Foto im privaten Dokumentenspeicher ablegen</label>' : '') + failureBox;
+      (scan.file ? '<label class="check"><input type="checkbox" name="keepOriginal" checked> Original im privaten Dokumentenspeicher ablegen</label>' : '') + failureBox;
     const form = openDialog(scan.plan ? 'Schichten prüfen' : 'Dokument und Angaben prüfen', body, button('Abbrechen', 'close') + (scan.plan ? '' : button('Später in Entscheidungen prüfen','scan-defer','','calendar')) +
       submit('In LifeCase speichern'), true).querySelector('form');
     const rows = form.querySelector('#scan-rows');
@@ -312,7 +333,7 @@ export function makeDaily(ctx, getAccounts) {
       }
     }
     scan.candidates.forEach(add);
-    if (!scan.candidates.length && !scan.file && !scan.needsIdentity) add();
+    if (!scan.candidates.length && !scan.file && !scan.needsIdentity && !scan.expiry) add();
     rows.addEventListener('change', () => { showBreaks(); showShiftChoices(); });
     showBreaks();
     showShiftChoices();

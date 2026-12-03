@@ -1,3 +1,5 @@
+import { documentExpiry, selectedPdfText } from './document-expiry.js';
+import { reviewDocumentExpiry } from './document-expiry-view.js';
 import { connection } from './connections-api.js';
 import { message, saveImportedMail, storeImportedOriginal, userError } from './backend.js';
 import { editRecord, errorAt, openDialog, openRecord } from './editor.js';
@@ -90,6 +92,8 @@ export function makeDrive(ctx, accounts, updateAccounts) {
     const source = file.local ? localEvidence(file.local) : driveEvidence(file);
     openDialog(file.local ? 'Ausgewählte Datei' : 'Google-Drive-Datei', '<p class="mail-content">'+esc(file.name)+'</p><div class="actions">'+
       button('In LifeCase ablegen','drive-import-selected',file.id,'download')+
+      ((file.mime === 'application/pdf' || /\.pdf$/i.test(file.name) || file.nativeDoc) && file.canDownload &&
+        file.size <= 10 * 1024 * 1024 ? button('Ablaufdatum prüfen','drive-expiry',file.id,'calendar') : '') +
       (source ? button('Frage zum Dokument','drive-question',file.id,'search','primary') : '')+
       '</div>',button('Schliessen','close'));
   }
@@ -143,6 +147,34 @@ export function makeDrive(ctx, accounts, updateAccounts) {
       else fileActions(selected);
     } else if ('driveImportSelected' in data) {
       if (chosenFile?.id===data.driveImportSelected) importFile(chosenFile);
+    } else if ('driveExpiry' in data) {
+      const file = chosenFile;
+      if (file?.id !== data.driveExpiry || (!file.local && !accounts()?.drive?.connected)) return;
+      const epoch = ctx.epoch();
+      const dialog = openDialog('Ablaufdatum prüfen','<p class="hint" role="status">PDF wird gelesen …</p>', button('Abbrechen','close'));
+      const panel = dialog.querySelector('.dialog-body');
+      const active = () => epoch === ctx.epoch() && panel.isConnected && dialog.open;
+      try {
+        const blob = file.local ?? await connection('drive-file', { provider:'drive', id:file.id }, true);
+        if (!active()) return;
+        const {pages,coverage} = await selectedPdfText(blob);
+        if (!active()) return;
+        const expiry = documentExpiry(pages,{filename:file.name,coverage});
+        if (!expiry) {
+          panel.textContent = pages.length ? 'Kein ausdrücklich bezeichnetes Gültigkeitsende gefunden. Du kannst das Dokument ablegen und die Angaben von Hand erfassen.' :
+            'Das PDF enthält keinen lesbaren Text. Fotografiere die relevante Seite oder erfasse die Angaben von Hand.';
+          dialog.querySelector('.dialog-foot').insertAdjacentHTML('afterbegin', button('Dokument ablegen','drive-import-selected',file.id,'download'));
+          return;
+        }
+        const base = file.name.replace(/[\u0000-\u001f/\\]/g,'_').slice(0,220) || 'Drive-Datei';
+        const original = file.local ?? new File([blob], /\.pdf$/i.test(base) ? base : base + '.pdf', {type:'application/pdf'});
+        reviewDocumentExpiry(expiry,{ file:original,ctx,other:()=>importFile(file) });
+      } catch {
+        if (active()) {
+          panel.textContent = 'Der PDF-Text konnte nicht gelesen werden. Du kannst das Dokument ablegen und die Angaben von Hand erfassen.';
+          dialog.querySelector('.dialog-foot').insertAdjacentHTML('afterbegin', button('Dokument ablegen','drive-import-selected',file.id,'download'));
+        }
+      }
     } else if ('driveQuestion' in data) {
       if (chosenFile?.id!==data.driveQuestion || (!chosenFile.local&&!accounts()?.drive?.connected)) return;
       const source=chosenFile.local ? localEvidence(chosenFile.local) : driveEvidence(chosenFile);
