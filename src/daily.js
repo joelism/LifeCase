@@ -1,4 +1,4 @@
-import { archive, findRecord, message, saveImportedMail, saveIntakeRecord, saveRecord, storeImportedOriginal, userError } from './backend.js';
+import { archive, findRecord, message, saveImportedMail, saveIntakeRecord, saveRecord, shiftRecords, storeImportedOriginal, userError } from './backend.js';
 import { connection } from './connections-api.js';
 import { dailyData, decideSuggestion, setDailyRules } from './daily-api.js';
 import { buildDecisionInbox, exactMailEvent } from './decision-inbox-model.js';
@@ -17,6 +17,16 @@ const submit = (title, symbol = 'check') => '<button type="submit" class="button
 const input = (name, label, value = '', attributes = '', type = 'text') => '<label class="input-wrap">' + esc(label) + '<input name="' +
   name + '" type="' + type + '" value="' + esc(value) + '" ' + attributes + '></label>';
 const clock = /^([01]\d|2[0-3]):[0-5]\d$/;
+const activePlanShifts = rows => rows.filter(row => isActive(row) && sectionOf(row) === 'Kalender' &&
+  row.fields.kind === 'Schicht' && (!row.fields.status || row.fields.status === 'Offen'));
+const sameShift = (row, shift) => row.fields.date === shift.date && row.fields.time === shift.time &&
+  row.fields.endTime === shift.endTime && (row.fields.endDate || shift.date) === (shift.endDate || shift.date);
+const shiftChoices = (rows, next) => rows.filter(row => row.fields.date === next.date).sort((a, b) =>
+  String(a.fields.time).localeCompare(String(b.fields.time)) || a.id.localeCompare(b.id));
+const revisionKey = rows => JSON.stringify(rows.map(row => [row.id,row.revision,row.fields.date,row.fields.time,row.fields.endTime,row.fields.endDate]));
+const timeSpan = row => [row.time || 'Beginn offen', row.endTime || 'Ende offen'].join('–') +
+  (row.endDate && row.endDate !== row.date ? ' (' + showDate(row.endDate) + ')' : '');
+const endDateFor = shift => shift.endTime && shift.time && shift.endTime < shift.time ? shiftDate(shift.date, 1) : '';
 const hasRealDate = date => /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date;
 
 export function makeDaily(ctx, getAccounts) {
@@ -198,19 +208,24 @@ export function makeDaily(ctx, getAccounts) {
         const match = scanShifts(result, base, { explicit:plan, team, employee:employee || ctx.name(), today:today() });
         const scan = { plan:true, file, reference, candidates:match.candidates, warned, epoch, result, base, team, employee,
           needsIdentity:match.needsIdentity || !match.candidates.length };
-        const existing = ctx.rows().filter(row => isActive(row) && sectionOf(row) === 'Kalender' && row.fields.kind === 'Schicht');
-        const same = (e, c) => e.fields.date === c.date && e.fields.time === c.time && e.fields.endTime === c.endTime;
-        const conflict = match.candidates.some(c => existing.some(e => e.fields.date === c.date && !same(e,c)));
+        const existing = activePlanShifts(await shiftRecords());
+        if (epoch !== ctx.epoch() || !form.isConnected || !form.closest('dialog').open) return;
+        scan.existing = existing;
+        const incoming = match.candidates.map(row => ({ ...row, endDate: endDateFor(row) }));
+        const conflict = incoming.some(c => {
+          const sameDay = shiftChoices(existing,c);
+          return sameDay.length && !sameDay.some(e => sameShift(e,c));
+        });
         if (!warned && !conflict && match.automatic) {
-          const shifts = match.candidates.filter(c => !existing.some(e => same(e,c))).map(c => ({
-            ...c, title:'Schicht', endDate:c.endTime < c.time ? shiftDate(c.date,1) : '', kind:'Schicht', status:'Offen', location:'',
+          const shifts = incoming.filter(c => !existing.some(e => sameShift(e,c))).map(c => ({
+            ...c, title:'Schicht', kind:'Schicht', status:'Offen', location:'',
           }));
           if (!shifts.length) { closeDialog(); ctx.notify('Diese Schichten stehen bereits im Kalender.'); return; }
           progress.textContent = 'Eindeutige Schichten werden eingetragen …';
           await persistScan(scan, shifts, false, '');
           return;
         }
-        if (conflict && !scan.warned) scan.warned = 'An mindestens einem Tag gibt es schon eine andere Schicht. Prüfe zuerst, welche Zeiten gelten.';
+        if (conflict && !scan.warned) scan.warned = 'An mindestens einem Tag gibt es schon eine andere Schicht. Entscheide, ob du die Zeiten ändern oder beide behalten möchtest.';
         if (scan.needsIdentity && !scan.warned) scan.warned = 'Welche Zeile im Arbeitsplan ist deine? Gib deinen Namen wie im Plan ein oder ergänze die Schichten von Hand.';
         await showScanReview(scan);
         return;
@@ -258,6 +273,7 @@ export function makeDaily(ctx, getAccounts) {
         input('date', due ? 'Fristdatum' : 'Datum', row.date || (due ? '' : scan.reference), 'required', 'date') +
         (due ? '' : input('time', 'Von', row.time, scan.plan ? 'required' : '', 'time') +
           input('endTime', 'Bis', row.endTime, scan.plan ? 'required' : '', 'time')) +
+        (scan.plan ? '<div class="scan-shift-compare wide"></div>' : '') +
         '<button type="button" class="text-button" data-scan-remove-line>' + icon('close', 16) + 'Eintrag entfernen</button>';
       rows.append(card);
     };
@@ -275,10 +291,31 @@ export function makeDaily(ctx, getAccounts) {
       workdayPreview.innerHTML = shiftWorkdays(shifts).map(item => '<p><span class="workday-break">' +
         icon('sun', 14) + esc(showDate(item.date) + ' · ' + lunchLabel(item.lunch)) + '</span></p>').join('');
     }
+    function showShiftChoices() {
+      if (!scan.plan) return;
+      for (const card of rows.children) {
+        const box = card.querySelector('.scan-shift-compare');
+        const next = valuesOf(card);
+        if (hasRealDate(next.date)) next.endDate = endDateFor(next);
+        const existing = shiftChoices(scan.existing || [], next);
+        const same = existing.some(row => sameShift(row,next));
+        const key = JSON.stringify([revisionKey(existing),next.date,next.time,next.endTime]);
+        if (box.dataset.key === key) continue;
+        box.dataset.key = key;
+        box.innerHTML = same ? '<p class="hint">Steht mit denselben Zeiten bereits im Kalender.</p>' :
+          existing.length ? '<p><strong>Im Kalender</strong></p><ul>' + existing.map(row =>
+            '<li>' + esc(nameOf(row) + ' · ' + timeSpan(row.fields)) + '</li>').join('') + '</ul>' +
+            '<p><strong>Im neuen Scan:</strong> ' + esc(timeSpan(next)) + '</p><label class="input-wrap">Was soll mit dieser Schicht passieren?' +
+            '<select data-shift-choice required>' + options([['','Bitte entscheiden'],['keep','Zusätzliche Schicht eintragen'],
+              ...existing.map(row => [row.id, 'Bestehende Schicht ändern: ' + nameOf(row) + ' · ' + timeSpan(row.fields)])], '') +
+            '</select></label>' : '';
+      }
+    }
     scan.candidates.forEach(add);
     if (!scan.candidates.length && !scan.file && !scan.needsIdentity) add();
-    rows.addEventListener('change', showBreaks);
+    rows.addEventListener('change', () => { showBreaks(); showShiftChoices(); });
     showBreaks();
+    showShiftChoices();
     form.addEventListener('click', event => {
       const control = event.target.closest('button');
       if (control?.hasAttribute('data-scan-add-line')) add();
@@ -304,6 +341,7 @@ export function makeDaily(ctx, getAccounts) {
           .finally(() => { if (form.isConnected) { control.disabled = false; save.disabled = false; } });
       }
       showBreaks();
+      showShiftChoices();
     });
     onSubmit(form, async fields => {
       const location = String(fields.get('location') ?? '').trim();
@@ -321,7 +359,40 @@ export function makeDaily(ctx, getAccounts) {
       const caseId = String(fields.get('caseId') ?? '').replace(/^none$/,'');
       if (caseId && !ctx.rows().some(row=>row.id===caseId && isActive(row) && sectionOf(row)==='Fälle'))
         throw userError('Dieses Dossier ist nicht mehr verfügbar. Wähle ein anderes Dossier.');
-      await persistScan(scan, records, keepOriginal, caseId);
+      let additions = records;
+      const replacements = [];
+      if (scan.plan) {
+        const latest = activePlanShifts(await shiftRecords());
+        if (scan.epoch !== ctx.epoch() || !form.isConnected || !form.closest('dialog').open) return;
+        const cards = [...rows.children];
+        if (records.some(next => {
+          const current = shiftChoices(latest,next);
+          return !current.some(row=>sameShift(row,next)) &&
+            revisionKey(current) !== revisionKey(shiftChoices(scan.existing || [], next));
+        })) {
+          scan.existing = latest;
+          showShiftChoices();
+          throw userError('Der Kalender hat sich geändert. Prüfe die angezeigten Schichten erneut.');
+        }
+        const used = new Set();
+        additions = records.filter((next,i) => {
+          const sameDay = shiftChoices(latest,next);
+          if (sameDay.some(row => sameShift(row,next))) return false;
+          if (!sameDay.length) return true;
+          const choice = cards[i].querySelector('[data-shift-choice]')?.value;
+          if (choice === 'keep') return true;
+          const row = sameDay.find(item => item.id === choice);
+          if (!row) throw userError('Wähle bei jeder abweichenden Schicht, welche Zeiten gelten.');
+          if (used.has(row.id)) throw userError('Eine bestehende Schicht kann nur einmal geändert werden.');
+          used.add(row.id);
+          replacements.push({ row, next });
+          return false;
+        });
+        if (!additions.length && !replacements.length && !keepOriginal) {
+          closeDialog(); ctx.notify('Diese Schichten stehen bereits im Kalender.'); return;
+        }
+      }
+      await persistScan(scan, additions, keepOriginal, caseId, replacements);
     });
   }
   async function preserveScanDecision(scan, items, keepOriginal, caseChoice) {
@@ -346,7 +417,7 @@ export function makeDaily(ctx, getAccounts) {
     ctx.go('Entscheidungen');
     ctx.notify('Der Scan liegt in Entscheidungen. Es wurde noch kein Termin eingetragen.');
   }
-  async function persistScan(scan, records, keepOriginal, caseId) {
+  async function persistScan(scan, records, keepOriginal, caseId, replacements = []) {
       const fingerprint = scan.file ? await sha256(scan.file) : await sha256(new Blob([JSON.stringify(records)]));
       if (scan.epoch !== ctx.epoch()) return;
       let documentRow;
@@ -368,6 +439,16 @@ export function makeDaily(ctx, getAccounts) {
         ctx.addRecord(documentRow);
       }
       let saved = 0;
+      for (const { row, next } of replacements) {
+        const links = Array.isArray(row.fields.relatedIds) ? row.fields.relatedIds : [];
+        const changed = await saveRecord('Kalender', {
+          ...row.fields, date:next.date, time:next.time, endTime:next.endTime, endDate:next.endDate,
+          ...(documentRow ? {relatedIds:[...new Set([...links,documentRow.id])]} : {}),
+        }, row);
+        if (scan.epoch !== ctx.epoch()) return;
+        ctx.addRecord(changed);
+        saved++;
+      }
       for (const record of records) {
         const type = record.kind === 'Frist' ? 'frist:' + await sha256(new Blob([record.title, record.notes])) : scan.plan ? 'plan' : 'document';
         const intakeKey = ['scan', type, fingerprint, record.date, record.time, record.endTime].join(':');
@@ -378,8 +459,9 @@ export function makeDaily(ctx, getAccounts) {
         saved++;
       }
       closeDialog();
-      ctx.notify(saved ? (saved === 1 ? 'Ein Eintrag wurde' : saved + ' Einträge wurden') + ' im Kalender gespeichert.' : 'Foto im privaten Dokumentenspeicher abgelegt.');
-      if (saved) ctx.showCalendarDate(records[0].date, scan.plan ? 'Schicht' : '');
+      ctx.notify(!records.length && replacements.length === 1 ? 'Bestehende Schicht aktualisiert.' :
+        saved ? (saved === 1 ? 'Ein Eintrag wurde' : saved + ' Einträge wurden') + ' im Kalender gespeichert.' : 'Foto im privaten Dokumentenspeicher abgelegt.');
+      if (saved) ctx.showCalendarDate(records[0]?.date || replacements[0].next.date, scan.plan ? 'Schicht' : '');
       else if (documentRow) openRecord(documentRow.id, ctx);
   }
   const describeDecisionEvent = item => item.title + ' · ' + showDate(item.date) +

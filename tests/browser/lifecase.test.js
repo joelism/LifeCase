@@ -25,7 +25,7 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
   if (installed) await context.addInitScript(()=>{Object.defineProperty(navigator,'standalone',{value:true});});
   let allowed=false,ready=false,logins=0,refreshes=0,patches=0,confirmScope;
   let row=structuredClone(baseRecord);
-  const writes=[],errors=[],calendarWrites=[],AI=[],briefingCalls=[],scanWrites=[];
+  const writes=[],errors=[],calendarWrites=[],AI=[],briefingCalls=[],scanWrites=[],scanChanges=[];
   const day = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'}).format(homeFixture ? new Date('2026-12-02T21:29:00Z') : new Date());
   const shift={...baseRecord,id:'30000000-0000-4000-8000-000000000001',section:'Kalender',
     fields:{ title:'Schicht Testfiliale', date:day, time:'10:30', endTime:'17:00', kind:'Schicht', status:'Offen' }};
@@ -40,6 +40,11 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
   ];
   const future = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'})
     .format(new Date(Date.now()+3*86400000));
+  let existingShift={...shift,fields:{...shift.fields,date:future,time:'09:00',endTime:agendaFixture==='split-shift' ? '12:00' : '18:00',
+    notes:'Beibehaltene Notiz',caseIds:[caseId],relatedIds:['linked-original']}};
+  const ordinary={...shift,id:'30000000-0000-4000-8000-000000000005',
+    fields:{...shift.fields,kind:'Termin',date:future,title:'Termin am gleichen Tag',time:'15:00',endTime:'15:15'}};
+  const shiftFixture=['shift-change','split-shift'].includes(agendaFixture);
   const suggested={id:'40000000-0000-4000-8000-000000000001',provider:'microsoft',intake_key:'fixture',
     details:{title:'Unbestätigtes Gespräch',date:day,time:agendaFixture==='typo'?'18:00':'15:00',endTime:'',reason:'Startzeit bitte prüfen',evidence:'Beispielbeleg: Für das Gespräch wäre 15 Uhr möglich.'}};
   const user={id:userId,email:account,role:'authenticated',aud:'authenticated',user_metadata:homeFixture === 'confirmed' ?
@@ -67,11 +72,19 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
     if (url.pathname==='/auth/v1/user') return json(route,user);
     if (url.pathname==='/rest/v1/lifecase_records'){
       const single=url.searchParams.has('id');
-      if (agendaFixture==='scan' && req.method()==='POST') {
+      if ((agendaFixture==='scan'||shiftFixture) && req.method()==='POST') {
         const incoming=req.postDataJSON();
         const created={...baseRecord,...incoming,id:'60000000-0000-4000-8000-'+String(scanWrites.length+1).padStart(12,'0')};
         scanWrites.push(created);
         return json(route,created);
+      }
+      if (req.method()==='PATCH' && shiftFixture) {
+        const incoming=req.postDataJSON();
+        assert.equal(url.searchParams.get('id'),'eq.'+existingShift.id);
+        assert.equal(url.searchParams.get('revision'),'eq.'+existingShift.revision);
+        existingShift={...existingShift,...incoming,revision:existingShift.revision+1};
+        scanChanges.push(existingShift);
+        return json(route,existingShift);
       }
       if (req.method()==='PATCH') {
         patches++;
@@ -82,6 +95,7 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
         assert.equal(url.searchParams.get('revision'),'eq.2');
         row={...row,...req.postDataJSON(),revision:3};return json(route,[row]);
       }
+      if (shiftFixture) return json(route,[row,existingShift,ordinary,...cases,...scanWrites]);
       return json(route,single?row:agendaFixture==='scan'?[row,...cases,...scanWrites]:agendaFixture?[row,shift,...tomorrowRows]:[row,...tomorrowRows]);
     }
     if (url.pathname.endsWith('/lifecase_appointment_suggestions') && agendaFixture) return json(route,agendaFixture==='multiple'?[suggested,{...suggested,id:'40000000-0000-4000-8000-000000000002',details:{...suggested.details,title:'Zweiter Vorschlag',time:'16:00'}}]:[suggested]);
@@ -125,7 +139,8 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
     await page.getByRole('textbox',{name:'Deine Nachricht'}).fill(text);
     await page.getByRole('button',{name:'Nachricht senden'}).click();
   };
-  return {page,context,writes,errors,calendarWrites,AI,briefingCalls,scanWrites,caseId,future,ask,get row(){return row;},get logins(){return logins;},get refreshes(){return refreshes;},get patches(){return patches;},
+  return {page,context,writes,errors,calendarWrites,AI,briefingCalls,scanWrites,scanChanges,caseId,future,ask,
+    moveExistingShift: time => { existingShift={...existingShift,revision:existingShift.revision+1,fields:{...existingShift.fields,time}}; },get row(){return row;},get logins(){return logins;},get refreshes(){return refreshes;},get patches(){return patches;},
     grant:()=>{assert.equal(ready,true);assert.equal(confirmScope.separateWindow,true);allowed=true;}};
 }
 test('shared iPhone-sized browser tab keeps its draft and login through provider consent',async t=>{
@@ -430,4 +445,60 @@ test('an explicit mail correction still opens mail review after a pending shift'
   await page.getByText(/Beispielbeleg: Für das Gespräch/).waitFor();
   assert.equal(await page.locator('input[name=time]').inputValue(),'15:30');
   assert.deepEqual(f.calendarWrites,[]);
+});
+
+
+test('a revised work plan compares 09:00 and 08:00, preserves links, and does not duplicate on retry', async t => {
+  const f=await fixture(t,false,'shift-change');
+  const text='Mein Arbeitsplan\n'+f.future+' 08:00–18:00';
+  await documentScan(f,text);
+  const dialog=f.page.getByRole('dialog');
+  await dialog.getByText(/Im neuen Scan:.*08:00–18:00/).waitFor();
+  await dialog.getByText(/Schicht Testfiliale.*09:00–18:00/).first().waitFor();
+  assert.equal(await dialog.getByLabel('Was soll mit dieser Schicht passieren?').inputValue(),'');
+  assert.doesNotMatch(await dialog.innerText(),/Termin am gleichen Tag/);
+  assert.deepEqual(f.scanWrites,[]);
+  assert.deepEqual(f.scanChanges,[]);
+  await dialog.getByLabel('Was soll mit dieser Schicht passieren?').selectOption('30000000-0000-4000-8000-000000000001');
+  await dialog.getByRole('button',{name:'In LifeCase speichern'}).click();
+  await f.page.getByText('Bestehende Schicht aktualisiert.').waitFor();
+  assert.equal(f.scanChanges.length,1);
+  assert.equal(f.scanChanges[0].fields.time,'08:00');
+  assert.equal(f.scanChanges[0].fields.notes,'Beibehaltene Notiz');
+  assert.deepEqual(f.scanChanges[0].fields.caseIds,[f.caseId]);
+  assert.deepEqual(f.scanChanges[0].fields.relatedIds,['linked-original']);
+  assert.deepEqual(f.scanWrites,[]);
+  await documentScan(f,text);
+  await f.page.getByText('Diese Schichten stehen bereits im Kalender.').waitFor();
+  assert.equal(f.scanChanges.length,1);
+  assert.deepEqual(f.scanWrites,[]);
+});
+
+test('a genuine second part of a split workday can be added explicitly', async t => {
+  const f=await fixture(t,false,'split-shift');
+  await documentScan(f,'Mein Arbeitsplan\n'+f.future+' 13:00–18:00');
+  const dialog=f.page.getByRole('dialog');
+  await dialog.getByText(/Schicht Testfiliale.*09:00–12:00/).first().waitFor();
+  await dialog.getByLabel('Was soll mit dieser Schicht passieren?').selectOption('keep');
+  await dialog.getByRole('button',{name:'In LifeCase speichern'}).click();
+  await f.page.getByText('Ein Eintrag wurde im Kalender gespeichert.').waitFor();
+  assert.deepEqual(f.scanChanges,[]);
+  assert.equal(f.scanWrites.length,1);
+  assert.equal(f.scanWrites[0].fields.time,'13:00');
+});
+
+
+test('a newer calendar revision forces the scan choices to be reviewed again', async t => {
+  const f=await fixture(t,false,'shift-change');
+  await documentScan(f,'Mein Arbeitsplan\n'+f.future+' 08:00–18:00');
+  const dialog=f.page.getByRole('dialog');
+  const choice=dialog.getByLabel('Was soll mit dieser Schicht passieren?');
+  await choice.selectOption('30000000-0000-4000-8000-000000000001');
+  f.moveExistingShift('09:30');
+  await dialog.getByRole('button',{name:'In LifeCase speichern'}).click();
+  await dialog.getByText(/Der Kalender hat sich geändert/).waitFor();
+  assert.equal(await choice.inputValue(),'');
+  assert.match(await dialog.innerText(),/09:30–18:00/);
+  assert.deepEqual(f.scanWrites,[]);
+  assert.deepEqual(f.scanChanges,[]);
 });

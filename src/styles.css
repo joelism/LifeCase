@@ -765,3 +765,6 @@ dialog:has(.assistant-thread) .dialog-head h2{font-size:19px}
 dialog:has(.assistant-thread) .dialog-head{background:var(--navy);color:#fff}
 dialog:has(.assistant-thread) .dialog-head .icon-btn{color:#e6eeff}
 dialog:has(.assistant-thread) .dialog-head .icon-btn:hover{background:var(--navy-soft);color:#fff}
+.scan-shift-compare:empty{display:none}
+.scan-shift-compare{display:grid;gap:6px;background:var(--soft);padding:11px;border-radius:10px;overflow-wrap:anywhere}
+.scan-shift-compare ul{margin:0;padding-left:19px}

@@ -28,16 +28,18 @@ export function message(error) {
 export function userError(text) {
   return Object.assign(new Error(text), { userMessage: text });
 }
-async function page(table, order, ascending = true) {
+async function page(table, order, ascending = true, scope = query => query) {
   const rows = [];
   const size = 500;
   for (let offset = 0; ; offset += size) {
-    const batch = get(await db.from(table).select('*').order(order, { ascending }).order('id').range(offset, offset + size - 1));
+    const batch = get(await scope(db.from(table).select('*')).order(order, { ascending }).order('id').range(offset, offset + size - 1));
     rows.push(...batch);
     if (batch.length < size) return rows;
   }
 }
 export const records = () => page('lifecase_records', 'created_at', false);
+export const shiftRecords = () => page('lifecase_records', 'created_at', false, query =>
+  query.eq('section', 'Kalender').eq('fields->>kind', 'Schicht').is('archived_at', null));
 export const files = () => page('lifecase_files', 'reserved_at');
 export const history = async id => get(await db.from('lifecase_history').select('*').eq('record_id', id).order('id', { ascending: false }).limit(100));
 export async function saveRecord(section, fields, row) {
