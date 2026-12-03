@@ -209,6 +209,18 @@ Deno.serve(async req => {
       if (config.limited) throw new Failure(429, 'Das Chatlimit für diese Stunde ist erreicht.');
       return jsonify(await askStudio(req, config, values), 200, headers);
     }
+    if (action === 'followup-revision') {
+      const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+      if (typeof values.original !== 'string' || typeof values.revision !== 'string' ||
+          !uuid.test(values.original) || !uuid.test(values.revision) || typeof values.accept !== 'boolean') {
+        throw new Failure(400, 'Ungültiger Vorschlag für eine neue Frist.');
+      }
+      const saved = unwrap(await service.rpc('lifecase_decide_followup_revision', {
+        p_owner:user,p_original:values.original,p_revision:values.revision,p_accept:values.accept,
+      }));
+      if (!saved) throw new Failure(409, 'Dieser Vorschlag ist nicht mehr aktuell. Aktualisiere die Zusagen.');
+      return jsonify({saved:true},200,headers);
+    }
     if (action === 'status') return jsonify(await status(user), 200, headers);
     if (['push-public-key','push-subscribe','push-unsubscribe'].includes(action)) return jsonify(await managePush(service, user, action, values), 200, headers);
     if (action === 'check-mail') return jsonify(await pollRules(service, activeLink, user), 200, headers);

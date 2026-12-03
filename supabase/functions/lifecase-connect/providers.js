@@ -108,7 +108,7 @@ export async function revokeGoogle(token) {
 const mimeHeader = (payload, header) => payload?.headers?.find(entry => entry.name.toLowerCase() === header)?.value || '';
 function googleMessage(row) {
   return { id: row.id, replyAddress: mimeHeader(row.payload, 'reply-to') || mimeHeader(row.payload,'from'), subject: mimeHeader(row.payload, 'subject') || '(Ohne Betreff)', sender: mimeHeader(row.payload, 'from'),
-    date: dateIso(Number(row.internalDate)), hasAttachments: Boolean(row.payload?.parts?.some(part => part.filename)) };
+    date: dateIso(Number(row.internalDate)), hasAttachments: mimeParts(row.payload).some(isGmailFileAttachment) };
 }
 const msFields = 'id,subject,from,replyTo,receivedDateTime,hasAttachments';
 function microsoftMessage(row) {
@@ -170,6 +170,14 @@ function textOnly(html) {
 function mimeParts(part) {
   return part ? [part, ...(part.parts ?? []).flatMap(mimeParts)] : [];
 }
+// Count real nested file attachments for follow-up matching, not embedded signatures.
+function isGmailFileAttachment(part) {
+  if (!part.filename || (!part.body?.attachmentId && !part.body?.data)) return false;
+  const disposition = mimeHeader(part, 'content-disposition').split(';')[0].trim().toLowerCase();
+  if (disposition === 'inline') return false;
+  if (disposition === 'attachment') return true;
+  return !mimeHeader(part, 'content-id');
+}
 function gmailFileId(part, index) {
   return part.partId || '#' + index;
 }
@@ -194,13 +202,13 @@ async function googleBody(row, access) {
 export async function messageDetail(provider, access, id, includeAttachments = true) {
   if (provider === 'google') {
     const row = await getJson(withQuery(gmail + 'messages/' + identity(id), { format: 'full' }), access);
-    return { ...googleMessage(row), text: (await googleBody(row, access)).slice(0, 24000), attachments: (includeAttachments ? mimeParts(row.payload) : [])
+    return { ...googleMessage(row), ...(!includeAttachments ? { conversationKey: row.threadId } : {}), text: (await googleBody(row, access)).slice(0, 24000), attachments: (includeAttachments ? mimeParts(row.payload) : [])
       .flatMap((part, index) => part.filename ? [{ id: gmailFileId(part, index), name: part.filename, size: Number(part.body?.size ?? 0) }] : []) };
   }
   const base = graph + 'me/messages/' + identity(id);
-  const row = await getGraph(withQuery(base, { $select: msFields + ',body' }), access, { Prefer: 'IdType="ImmutableId", outlook.body-content-type="text"' });
+  const row = await getGraph(withQuery(base, { $select: msFields + ',body' + (includeAttachments ? '' : ',conversationId') }), access, { Prefer: 'IdType="ImmutableId", outlook.body-content-type="text"' });
   const attachments = row.hasAttachments && includeAttachments ? await getGraph(withQuery(base + '/attachments', { $select: 'id,name,size,isInline', $top: 80 }), access) : null;
-  return { ...microsoftMessage(row), text: (row.body?.contentType === 'html' ? textOnly(row.body.content) : (row.body?.content || '')).slice(0, 24000),
+  return { ...microsoftMessage(row), ...(!includeAttachments ? { conversationKey: row.conversationId } : {}), text: (row.body?.contentType === 'html' ? textOnly(row.body.content) : (row.body?.content || '')).slice(0, 24000),
     attachments: (attachments?.value ?? []).filter(item => item['@odata.type'] !== '#microsoft.graph.referenceAttachment')
       .map(item => ({ id: item.id, name: item.name || 'Anhang', size: Number(item.size ?? 0) })) };
 }

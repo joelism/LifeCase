@@ -12,6 +12,16 @@ const stems = [['dokument','Dokument'],['unterlag','Unterlagen'],['bericht','Ber
   ['rechnung','Rechnung'],['formular','Formular'],['nachweis','Nachweis'],['beleg','Beleg'],['pdf','PDF'],['kopie','Kopie']];
 const uncertainty = /\b(?:wenn|falls|sobald|vielleicht|voraussichtlich|versuche\p{L}*|hoffe\p{L}*|eventuell|möglicherweise|könnte\p{L}*|wollte\p{L}*)\b|\b(?:nicht|ohne|kein\p{L}*)\b/iu;
 const firstPerson = /^(?:(?:gerne|vereinbarungsgemäss|wie besprochen),?\s+)?(?:(?:bis|spätestens)\b.{1,45}\s+)?(?:ich|wir)\s+(?:(?:schick|send|mail|zustell|leit|reich|stell)\p{L}*\b|(?:werde|werden)\b[^,;]{1,145}\b(?:zuschicken|zusenden|schicken|senden|mailen|zustellen|weiterleiten|einreichen|nachreichen)\b)/iu;
+const correctionIntro = /^(?:korrektur|berichtigung|terminänderung|korrektur der frist)\s*:\s*/iu;
+const changedDue = /\b(?:neu|stattdessen)\s+(?:bis|spätestens|am)\b/iu;
+const sameItem = /\b(?:dasselbe|denselben|dieselbe|dieselben|(?:das|den|die)\s+gleiche[nms]?)\b/iu;
+const separateItem = /\b(?:ein(?:e[nm]?)?\s+(?:weiter\p{L}*|neu\p{L}*|ander\p{L}*|zweit\p{L}*)|zusätzlich|ausserdem|ferner)\b/iu;
+function hasDeliveryVerb(clause) {
+  if (!firstPerson.test(clause)) return false;
+  if (/\b(?:ich|wir)\s+stell\p{L}*\b/iu.test(clause))
+    return !/\bvor[.!]?$/iu.test(clause) && /\bzu[.!]?$/iu.test(clause);
+  return true;
+}
 const deadline = /\b(?:bis(?:\s+(?:am|zum|spätestens(?:\s+am)?))?|spätestens(?:\s+am)?|am)\s+/giu;
 const delivery = /\b(?:anbei|beiliegend|im anhang|in der anlage|beigefügt)\b/iu;
 const digest = async value => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)))]
@@ -65,6 +75,8 @@ export function inspectFollowup(mail) {
   const subject = shorten(mail.subject,220);
   const subjectKey = keyForSubject(subject);
   if (!subjectKey || /^(?:\(?ohne betreff\)?|no subject)$/iu.test(subjectKey)) return null;
+  const conversation = typeof mail.conversationKey === 'string' &&
+    /^[A-Za-z0-9+_\/=-]{1,500}$/.test(mail.conversationKey) ? mail.conversationKey : '';
   const clauses = sentences(mail.text);
   const promises = [];
   const delivered = [];
@@ -72,24 +84,29 @@ export function inspectFollowup(mail) {
     const documents = keysIn(clause);
     if (documents.size !== 1 || uncertainty.test(clause) || /\b(?:oder|alternativ)\b/iu.test(clause)) continue;
     const [[docKey,document]] = documents;
-    const due = firstPerson.test(clause) ? dueFor(clause,when) : '';
-    if (due) promises.push({ docKey,document,due,evidence:clause });
+    const core = clause.replace(correctionIntro,'');
+    const revision = !separateItem.test(core) && (changedDue.test(core) || (core !== clause && sameItem.test(core)));
+    const due = hasDeliveryVerb(core) ? dueFor(core,when) : '';
+    if (due && (!revision || (conversation && replyPrefix.test(subject)))) {
+      promises.push({ docKey,document,due,evidence:clause,...(revision ? {revision:true} : {}) });
+    }
     // Never suggest closure from a generic message, inline signature attachment or quoted original.
-    if (!due && mail.hasAttachments === true && replyPrefix.test(subject) && delivery.test(clause)) {
+    if (!due && conversation && mail.hasAttachments === true && replyPrefix.test(subject) && delivery.test(clause)) {
       delivered.push({ docKey,evidence:clause });
     }
   }
   if (!promises.length && !delivered.length) return null;
   const onlyUnique = (items) => items.filter((item,index)=>items.findIndex(other=>item.docKey===other.docKey)===index &&
-    !items.some(other=>other.docKey===item.docKey && other.due!==item.due)).slice(0,4);
-  return { matchInput:addresses[0]+'\u0000'+subjectKey, sender, subject, receivedAt:when.toISOString(),
+    !items.some(other=>other.docKey===item.docKey && (other.due!==item.due || other.revision!==item.revision))).slice(0,4);
+  return { matchInput:conversation ? 'thread\u0000'+conversation+'\u0000'+addresses[0] : '', sender, subject, receivedAt:when.toISOString(),
     promises:onlyUnique(promises), delivered:onlyUnique(delivered) };
 }
 
 export async function recordFollowupSignals(service,{owner,provider,account,fingerprint,mail}) {
   const details = inspectFollowup(mail);
   if (!details || (!details.promises.length && !details.delivered.length)) return;
-  const matchKey = await digest(provider+'\u0000'+account+'\u0000'+details.matchInput);
+  // Unthreaded promises stay visible but cannot match any later message. Never key by subject alone.
+  const matchKey = await digest(provider+'\u0000'+account+'\u0000'+(details.matchInput || 'message\u0000'+fingerprint));
   const result = await service.rpc('lifecase_store_followup_signal',{p_owner:owner,p_provider:provider,p_fingerprint:fingerprint,
     p_match_key:matchKey,p_received_at:details.receivedAt,p_sender:details.sender,p_subject:details.subject,
     p_promises:details.promises,p_delivered:details.delivered});

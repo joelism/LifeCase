@@ -1,4 +1,5 @@
 export function followupTiming(row, today) {
+  if (row.revision_id) return 'Neue Frist prüfen';
   return row.due_on < today ? 'Überfällig' : row.due_on === today ? 'Heute fällig' : 'Offen';
 }
 
