@@ -476,7 +476,7 @@ function quick() {
     button('Aufgabe', 'capture-kind', 'Aufgabe', 'tasks') + button('Dokument scannen', 'scan-start', 'document', 'camera');
   const other = recordSections.filter(section => section !== 'Kalender').map(section =>
     button(sections[section].create, 'create', section, sections[section].icon)).join('');
-  openDialog('Eintrag erfassen', '<div class="quick-grid">' + frequent +
+  openDialog('Eintrag erfassen', '<div class="quick-grid capture-main">' + frequent +
     '</div><details class="capture-more"><summary>Weitere Einträge</summary><div class="quick-grid">' +
     button('Andere Kalendereinträge', 'create', 'Kalender', 'calendar') + other + '</div></details>');
 }

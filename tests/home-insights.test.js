@@ -64,3 +64,21 @@ test('chat detects an explicit work shift without treating a discussion about wo
   assert.equal(interpretWorkShift('Ich arbeite morgen nicht.', now),null);
   assert.equal(interpretWorkShift('Morgen arbeite ich von 10:30 bis 18:00 oder 19:00.', now).status,'clarify');
 });
+
+test('home marks the running entry, fades finished appointments and never fades an open task', async t => {
+  const { dashboard } = await import('../src/views.js');
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-02T11:00:00Z') }); // 12:00 in Switzerland.
+  const entry = (id, time, endTime, kind) => shift(id, time, endTime, { date: '2026-12-02', title: id, kind });
+  const rows = [entry('Früh', '08:00', '08:30', 'Termin'), entry('Anruf', '09:00', '', 'Aufgabe'),
+    entry('Laufend', '11:30', '12:30', 'Termin'), entry('Später', '15:00', '', 'Termin')];
+  const ui = list => dashboard(list, false, { events: [], calendarErrors: [] });
+  const phase = (html, id) => html.match(new RegExp('class="focus-entry([^"]*)" data-open="' + id + '"'))?.[1].trim();
+  const html = ui(rows);
+  assert.deepEqual(['Früh', 'Anruf', 'Laufend', 'Später'].map(id => phase(html, id)), ['is-past', '', 'is-now', '']);
+  assert.match(ui([rows[3]]), /Als Nächstes/);
+  const busy = Array.from({ length: 6 }, (_, i) => entry('Vorbei' + i, '0' + (i + 1) + ':00', '', 'Termin'));
+  const late = ui([...busy, entry('Offen', '', '', 'Aufgabe')]);
+  assert.equal(phase(late, 'Offen'), 'is-untimed');
+  assert.equal(phase(late, 'Vorbei0'), undefined);
+  assert.match(late, /Alle 7 anzeigen/);
+});

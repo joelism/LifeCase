@@ -39,10 +39,6 @@ const mobileAction = (label, action, symbol, badge = false, aria = label, curren
 
 export function shell(view, inner, state, sleepQuestion = false) {
   const drawer = state.menu ? ' inert' : '';
-  const drawerActions = state.menu ? '<div class="drawer-shortcuts" aria-label="Häufig genutzt">' +
-    [['Fälle','folder','Dossiers'],['Kalender','calendar','Kalender'],['Posteingang','mail','Postfach'],['Entscheidungen','tasks','Entscheidungen']]
-      .map(([target,symbol,label]) => '<button type="button" class="drawer-tile" data-view="' + target + '">' + icon(symbol, 20) + '<span>' + label + '</span></button>').join('') +
-    '</div>' : '';
   const reminders = calendarEntries(state.rows).filter(item => reminderDue(item, today())).length +
     appointmentCheckIns(state.rows).length;
   const name = profileName(state.session?.user);
@@ -51,19 +47,20 @@ export function shell(view, inner, state, sleepQuestion = false) {
   return '<div class="layout' + (state.menu ? ' menu-open' : '') + '"><button type="button" class="scrim" data-menu="" aria-label="Menü schliessen" tabindex="-1"></button>' +
     '<aside class="sidebar" id="workspace-menu"><div class="sidebar-header">' + brand +
     '<button class="icon-btn mobile menu-close" type="button" data-menu aria-label="Navigation schliessen">' + icon('close') + '</button></div>' +
-    drawerActions + '<nav class="side-nav" aria-label="Hauptnavigation">' + navGroups.map(([title, group]) =>
+    '<nav class="side-nav" aria-label="Hauptnavigation">' + navGroups.map(([title, group]) =>
       '<div class="nav-group"><h2>' + esc(title) + '</h2>' + group.map(item => navButton(item, view)).join('') + '</div>').join('') +
     '</nav><div class="sidebar-foot"><button type="button" class="side-profile" data-view="Einstellungen"' +
     (view === 'Einstellungen' ? ' aria-current="page"' : '') + '>' + avatar + '<span class="profile-label"><strong>' + esc(name || 'Mein Profil') +
     '</strong><small>Einstellungen</small></span>' + icon('settings', 16) + '</button></div></aside>' +
     '<div class="workspace"' + drawer + '><header class="top"><div class="top-location"><span>Arbeitsbereich</span>' + icon('right', 13) + '<strong>' + esc(label) +
-    '</strong></div><div class="mobile-brand">' + (view === 'Übersicht' ? brand : '<span class="mobile-location">' + icon(sections[view].icon, 18) + '<strong>' + esc(label) + '</strong></span>') +
-    '</div><div class="top-actions"><button class="find" type="button" data-view="Suche" aria-label="Global suchen">' +
+    '</strong></div><div class="mobile-brand">' + brand +
+    '</div><div class="top-actions">' + (view === 'Übersicht' ? '' :
+      '<button type="button" class="icon-btn top-capture" data-quick aria-label="Neu erfassen">' + icon('plus', 21) + '</button>') + '<button class="find" type="button" data-view="Suche" aria-label="Global suchen">' +
     icon('search', 18) + '<span>Suchen</span><kbd>⌘ K</kbd></button><button type="button" class="icon-btn notification-button top-reminders" data-view="Erinnerungen" aria-label="Erinnerungen' +
     (reminders ? ', ' + reminders + ' fällig' : '') + '">' + icon('bell', 19) +
     (reminders ? '<span class="notice-count" aria-hidden="true">' + (reminders > 9 ? '9+' : reminders) + '</span>' : '') +
     '</button><button type="button" class="button assistant-trigger notification-button" data-assistant aria-label="LifeCase-Assistent' +
-    (sleepQuestion ? ', eine offene Rückfrage' : '') + '">' + icon('spark', 19) + '<span class="assistant-label">Assistent</span>' +
+    (sleepQuestion ? ', eine offene Rückfrage' : '') + '">' + icon('chat', 19) + '<span class="assistant-label">Assistent</span>' +
     (sleepQuestion ? '<span class="notice-count" aria-hidden="true">1</span>' : '') +
     '</button></div></header><main id="main" class="main' + (view === 'Übersicht' ? ' dashboard-main' : '') + '" tabindex="-1">' +
     (state.error ? '<div class="banner" role="alert">' + icon('info', 18) + esc(state.error) + '</div>' : '') + inner +
@@ -137,7 +134,13 @@ export function checkInPanel(rows, limit = rows.length) {
   rows.length > limit ? jump('Alle Rückfragen', 'view', 'Erinnerungen') : '');
 }
 
-function timelineEntry(item) {
+const clockFormat = new Intl.DateTimeFormat('sv-SE', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: CH_ZONE });
+const minutes = time => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
+// Appointments without an end time count as past one hour after they began.
+const isPast = (item, now) => Boolean(item.time) && !(item.endDate && item.endDate > item.date) &&
+  (item.endTime ? minutes(item.endTime) <= now : minutes(item.time) + 60 <= now);
+
+function timelineEntry(item, phase = '') {
   const event = item.external;
   const row = item.row;
   const [symbol, color] = item.kind === 'Schicht' ? ['briefcase', 'positive'] : kindStyle[item.kind] ?? ['calendar', ''];
@@ -146,20 +149,15 @@ function timelineEntry(item) {
   const detail = item.shifts ? ['Arbeitsschicht', lunchLabel(item.lunch)] :
     event ? [providers[event.provider].calendar, event.location] : [item.kind === 'Schicht' ? 'Arbeitsschicht' : item.kind, value(row, 'location')];
   const when = item.time || (event?.allDay ? 'Ganztägig' : 'Ohne Zeit');
+  const phaseLabel = { now: 'Jetzt', next: 'Als Nächstes' }[phase];
   const until = item.time && item.endTime && item.time !== item.endTime ? '<small>bis ' + esc(item.endTime) + '</small>' : '';
-  return '<li><button type="button" class="focus-entry" data-' + target[0] + '="' + esc(target[1]) + '"><span class="focus-time"><strong>' +
+  return '<li><button type="button" class="focus-entry' + (phase ? ' is-' + phase : '') + (item.time ? '' : ' is-untimed') + '" data-' + target[0] + '="' + esc(target[1]) + '"><span class="focus-time"><strong>' +
     esc(when) + '</strong>' + until + '</span><span class="focus-marker ' + color + '">' + icon(symbol, 16) + '</span>' +
     '<span class="focus-entry-copy"><strong>' + esc(event ? event.title : calendarRecordTitle(row)) + '</strong><small>' +
-    esc(detail.filter(Boolean).join(' · ')) + '</small>' + spacingTag(item) + '</span>' + icon('right', 15) + '</button></li>';
+    (phaseLabel ? '<b>' + phaseLabel + '</b> · ' : '') + esc(detail.filter(Boolean).join(' · ')) + '</small>' + spacingTag(item) + '</span>' + icon('right', 15) + '</button></li>';
 }
 
-const homeSmile = '<svg width="55" height="55" viewBox="0 0 62 62" class="home-smile" fill="none" aria-hidden="true">' +
-  '<rect x="8" y="11" width="43" height="42" rx="16" fill="#7296d9" fill-opacity=".2" stroke="#c9dafa" stroke-width="1.7"/>' +
-  '<path d="M22 36c2.4 3.7 6 5.5 9 5.5 3.2 0 6.7-1.8 9-5.5M53 8v8m-4-4h8" stroke="#dce8ff" stroke-width="2.2" stroke-linecap="round"/>' +
-  '<circle cx="23" cy="28" r="1.9" fill="#dce8ff"/><circle cx="39" cy="28" r="1.9" fill="#dce8ff"/>' +
-  '<path d="M7 46l-3 3m52-6 3 2" stroke="#aac7f5" stroke-width="1.4" stroke-linecap="round"/></svg>';
-
-function tomorrowOnHome(tomorrow) {
+function tomorrowOnHome(tomorrow, entries) {
   if (!tomorrow) return '';
   const found = tomorrow.shifts.length;
   const shiftRows = tomorrow.shifts.map(shift => {
@@ -170,35 +168,52 @@ function tomorrowOnHome(tomorrow) {
       (shift.location ? ' · ' + esc(shift.location) : '') + '</span></li>';
   }).join('');
   const status = tomorrow.status === 'incomplete' ? 'Schichtplan noch nicht vollständig geladen.' : 'Keine Arbeitsschicht eingetragen.';
-  return '<section class="home-tomorrow panel" aria-labelledby="home-tomorrow-title"><div class="home-tomorrow-mark tile-icon positive">' +
-    icon('briefcase', 19) + '</div><div class="home-tomorrow-copy"><p>Morgen</p><h2 id="home-tomorrow-title">' +
-    (found === 1 ? 'Deine Arbeitsschicht' : found > 1 ? 'Deine Arbeitsschichten' : 'Arbeit') +
-    '</h2>' + (found ? '<ul>' + shiftRows + '</ul>' + (tomorrow.calendarIncomplete ? '<span class="muted">Weitere Schichten werden noch geprüft.</span>' : '') :
+  const visible = entries.slice(0, 4);
+  return '<section class="home-next panel" aria-labelledby="home-next-title"><div class="home-section-head"><h2 id="home-next-title">Morgen</h2><time datetime="' +
+    esc(tomorrow.date) + '">' + esc(dayHeading.format(new Date(tomorrow.date + 'T12:00:00Z'))) + '</time></div>' +
+    '<div class="home-tomorrow' + (found ? '' : ' is-free') + '"><span class="focus-marker ' + (found ? 'positive' : '') + '">' + icon('briefcase', 16) +
+    '</span><div class="home-tomorrow-copy"><h3>' + (found === 1 ? 'Deine Arbeitsschicht' : found > 1 ? 'Deine Arbeitsschichten' : 'Arbeit') +
+    '</h3>' + (found ? '<ul>' + shiftRows + '</ul>' + (tomorrow.calendarIncomplete ? '<span class="muted">Weitere Schichten werden noch geprüft.</span>' : '') :
       '<span class="muted">' + status + '</span>') + '</div>' +
-    '<button class="text-button" type="button" data-calendar-tomorrow aria-label="Morgen im Kalender öffnen">' + icon('right', 18) + '</button></section>';
+    '<button class="text-button" type="button" data-calendar-tomorrow aria-label="Morgen im Kalender öffnen">' + icon('right', 15) + '</button></div>' +
+    (visible.length ? '<ol class="focus-timeline">' + visible.map(item => timelineEntry(item)).join('') + '</ol>' : '') +
+    (entries.length > visible.length ? '<div class="home-more">' + jump('Alle Einträge für morgen', 'calendar-tomorrow') + '</div>' : '') + '</section>';
 }
+
+// Timed entries lead; undated times and all-day items follow in their existing order.
+const timedFirst = items => [...items.filter(item => item.time), ...items.filter(item => !item.time)];
 
 export function dashboard(rows, loading, connected, { name = '', suggestions = 0, tomorrow, sleep = '', briefing = '' } = {}) {
   const day = today();
   const active = rows.filter(isActive);
-  const current = groupWorkdays(displayedAgenda(active, connected.events))
-    .filter(item => item.state === 'Offen' && item.date === day);
-  const visible = current.slice(0, 4);
+  const agenda = groupWorkdays(displayedAgenda(active, connected.events)).filter(item => item.state === 'Offen');
+  const current = timedFirst(agenda.filter(item => item.date === day));
+  const now = minutes(clockFormat.format(new Date()));
+  const ahead = current.findIndex(item => item.time && !isPast(item, now));
+  // Keep the running or next entry in view when the day has more entries than fit.
+  const limit = 5;
+  const from = current.length > limit ? Math.min(ahead < 0 ? current.length : ahead, current.length - limit) : 0;
+  const visible = current.slice(from, from + limit);
+  // An open task stays prominent after its time; only appointments and shifts fade.
+  const phaseOf = item => isPast(item, now) ? (planningKinds.includes(item.kind) ? '' : 'past') : item !== current[ahead] ? '' : minutes(item.time) <= now ? 'now' : 'next';
   const waiting = loading || connected.calendarLoading;
   const status = waiting ? 'Dein Tagesplan wird geladen …' : connected.calendarErrors.length ?
     'Der externe Kalender konnte nicht geladen werden.' : 'Heute steht nichts an.';
   const alert = suggestions ? '<div class="focus-review">' + icon('tasks', 17) +
     jump(suggestions === 1 ? '1 Terminvorschlag prüfen' : suggestions + ' Terminvorschläge prüfen', 'view', 'Entscheidungen') + '</div>' : '';
+  const brief = briefing || (waiting ? '<section class="daily-briefing is-loading" role="status"><p>Dein Tagesbrief wird geladen …</p></section>' : '');
+  const tomorrowItems = tomorrow ? timedFirst(agenda.filter(item => item.date === tomorrow.date && item.kind !== 'Schicht')) : [];
   return '<div class="today-focus"><header class="focus-heading"><div><time datetime="' + esc(day) + '">' +
     esc(labels.format(new Date())) + '</time><h1>Heute</h1><p>' + esc(name ? 'Hey, ' + name : 'Schön, dass du da bist.') +
-    '</p></div>' + homeSmile + button('Erfassen', 'quick', '', 'plus', 'primary') + '</header>' +
-    (tomorrow || sleep ? '<div class="home-insights">' + sleep + tomorrowOnHome(tomorrow) + '</div>' : '') +
-    '<section class="focus-agenda" aria-labelledby="focus-agenda-title">' +
-    '<div class="focus-agenda-heading"><h2 id="focus-agenda-title">Tagesplan</h2>' + jump(current.length > visible.length ?
+    '</p></div>' + button('Erfassen', 'quick', '', 'plus', 'primary') + '</header>' +
+    (brief || alert ? '<div class="home-brief panel">' + brief + alert + '</div>' : '') +
+    '<section class="focus-agenda panel" aria-labelledby="focus-agenda-title">' +
+    '<div class="home-section-head"><h2 id="focus-agenda-title">Tagesplan</h2>' + jump(current.length > visible.length ?
       'Alle ' + current.length + ' anzeigen' : 'Zum Kalendertag', 'calendar-today') + '</div>' +
-    (visible.length ? '<ol class="focus-timeline">' + visible.map(timelineEntry).join('') + '</ol>' : '<div class="focus-empty" role="status">' +
-      icon('calendar', 22) + '<p>' + esc(status) + '</p></div>') +
-    (visible.length ? externalStatus(connected) : '') + '</section>' + briefing + alert + '</div>';
+    (visible.length ? '<ol class="focus-timeline">' + visible.map(item => timelineEntry(item, phaseOf(item))).join('') + '</ol>' : '<div class="focus-empty" role="status">' +
+      icon('calendar', 20) + '<p>' + esc(status) + '</p></div>') +
+    (visible.length ? externalStatus(connected) : '') + '</section>' +
+    (tomorrow || sleep ? '<div class="home-insights">' + sleep + tomorrowOnHome(tomorrow, tomorrowItems) + '</div>' : '') + '</div>';
 }
 
 export function dailyDetails(rows, loading, connected, { suggestions = 0, commitments = {}, briefing = '', sleep = '' } = {}) {
@@ -240,7 +255,7 @@ export function dailyDetails(rows, loading, connected, { suggestions = 0, commit
   const checkIns = checkInPanel(appointmentCheckIns(active), 2);
   return heading('Tagesbrief', button('Zu Heute', 'view', 'Übersicht', 'left')) + externalStatus(connected) +
     '<div class="dashboard-flow"><div class="dashboard-agenda">' + todayPanel + lunchNudge + upcomingPanel +
-    '</div><div class="dashboard-focus">' + glance + checkIns + briefing + sleep + '</div></div>';
+    '</div><div class="dashboard-focus">' + briefing + glance + checkIns + sleep + '</div></div>';
 
 }
 
@@ -339,7 +354,7 @@ export function calendarPage(rows, calendar, connected) {
       ...Object.entries(providers).filter(([key]) => connected.accounts?.[key]?.connected).map(([key, provider]) => [key, provider.calendar])], calendar.source) + '</select></label>' +
     (Object.keys(providers).some(key => connected.accounts?.[key]?.connected) ? button('Kalender aktualisieren', 'external-reload', '', 'refresh') : '') + '</div></details>';
   const title = calendar.selected ? showDate(calendar.selected) : 'Einträge im Monat';
-  const detail = items.length ? (calendar.selected ? '<ol class="focus-timeline">' + items.map(timelineEntry).join('') + '</ol>' : upcomingRows(items)) :
+  const detail = items.length ? (calendar.selected ? '<ol class="focus-timeline">' + items.map(item => timelineEntry(item)).join('') + '</ol>' : upcomingRows(items)) :
     empty('calendar', calendar.selected ? 'Keine Einträge an diesem Tag' : 'Keine Einträge in dieser Ansicht');
   return heading('Kalender', button('Neuer Kalendereintrag', 'create', 'Kalender', 'plus', 'primary')) + '<div class="calendar-utilities">' +
     jump('Zur Wochenansicht', 'view', 'Meine Woche', 'week') + jump('Archiv', 'calendar-archive', '', 'archive') +

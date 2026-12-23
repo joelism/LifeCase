@@ -1,8 +1,8 @@
 /* Structured inbox, connected accounts and health views. Scoped to their rendered controls. */
 .lc-page-intro,.lc-review-overview>p {color:var(--muted);margin-block:0 15px;max-width:65ch}
-.lc-review-overview{padding:16px 18px;border:1px solid var(--line);border-radius:16px;background:var(--soft);margin-block:14px 20px}
+.lc-review-overview{padding:16px 18px;border:1px solid var(--line);border-radius:var(--radius);background:var(--soft);margin-block:14px 20px}
 .lc-review-counts{display:flex;flex-wrap:wrap;gap:8px}
-.lc-review-counts>span,.lc-list-count{display:inline-flex;align-items:center;gap:6px;font-size:.83rem;background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:5px 10px;color:var(--muted)}
+.lc-review-counts>span,.lc-list-count{display:inline-flex;align-items:center;gap:6px;font-size:.83rem;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:5px 10px;color:var(--muted)}
 .lc-review-counts strong{color:var(--text);font-variant-numeric:tabular-nums}
 .lc-review-section,.lc-connected-section{display:grid;min-width:0;gap:12px;margin-block:22px}
 .lc-review-section>h2,.lc-connected-section>h2{font-size:clamp(17px,2.5vw,21px);display:flex;align-items:center;gap:8px}
@@ -14,15 +14,15 @@
 .lc-eyebrow,.lc-mail-sender,.lc-followup-meta>span,.lc-connection-address>span,.lc-health-count>span{color:var(--muted);font-size:.83rem}
 .lc-eyebrow{font-weight:640;letter-spacing:.025em}
 .lc-review-status{
-  background:var(--blue-bg);color:var(--accent);border-radius:999px;padding:5px 9px;
+  background:var(--blue-bg);color:var(--accent);border-radius:8px;padding:5px 9px;
   font-size:.77rem;font-weight:700;line-height:1.25;flex:none;max-width:45%;overflow-wrap:anywhere;
 }
 .lc-review-status[data-tone="positive"]{color:var(--positive);background:var(--positive-bg)}
 .lc-review-status[data-tone="warning"]{color:var(--amber);background:var(--amber-bg)}
 .lc-card-actions{gap:8px;flex-wrap:wrap;margin-top:3px}
-.lc-source-expand{min-width:0;width:100%;border:1px solid var(--line);border-radius:10px;padding:9px 11px;background:var(--soft)}
-.lc-source-expand>summary{font-weight:650;color:var(--accent);cursor:pointer}
-.lc-source-expand[open]>summary{margin-bottom:8px}
+.lc-source-expand{min-width:0;width:100%;border:1px solid var(--line);border-radius:10px;padding:0 12px;background:var(--soft)}
+.lc-source-expand[open]{padding-bottom:10px}
+.lc-source-expand>summary{min-height:44px;padding-block:11px;font-weight:650;color:var(--accent);cursor:pointer}
 .lc-source-expand blockquote{margin:0}
 .lc-followups{display:grid;gap:12px}
 .lc-followup-meta,.lc-connection-address{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}

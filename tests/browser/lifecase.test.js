@@ -439,3 +439,30 @@ test('home automatically shows today’s local briefing without an AI call and o
   assert.ok(f.briefingCalls.length>=1);
   assert.deepEqual(f.errors,[]);
 });
+
+test('home lists tomorrow’s appointments beside the shift, and the whole menu fits one iPhone screen', async t => {
+  const f = await fixture(t, false, true, 'confirmed');
+  const {page} = f;
+  const tomorrow = page.locator('.home-next');
+  await tomorrow.getByRole('heading',{name:'Morgen',exact:true}).waitFor();
+  await tomorrow.locator('.home-tomorrow').getByText('10:30–18:00',{exact:true}).waitFor();
+  await tomorrow.getByRole('button',{name:/15:00.*Über Arbeit sprechen/}).click();
+  await page.getByRole('dialog').getByText('Über Arbeit sprechen',{exact:true}).first().waitFor();
+  await page.locator('dialog [data-close]').first().click();
+  const mobile = page.getByRole('navigation',{name:'Mobile Navigation'});
+  for (const target of await mobile.locator('button').all()) {
+    const box = await target.boundingBox();
+    assert.ok(box.height >= 44 && box.width >= 44, 'navigation keeps full-size touch targets');
+  }
+  await mobile.getByRole('button',{name:'Mehr',exact:true}).click();
+  const menu = page.getByRole('navigation',{name:'Hauptnavigation'});
+  assert.equal(await menu.locator('button').count(), 22);
+  assert.equal(await menu.evaluate(el => el.scrollHeight <= el.clientHeight), true);
+  await menu.getByRole('button',{name:'Verbindungen',exact:true}).click();
+  await page.getByRole('heading',{name:'Verbindungen',exact:true,level:1}).waitFor();
+  await page.getByRole('button',{name:'Neu erfassen',exact:true}).click();
+  await page.locator('[data-capture-kind="Termin"]').click();
+  await page.getByRole('textbox',{name:'Termin in einem Satz'}).waitFor();
+  assert.deepEqual(f.calendarWrites,[]);
+  assert.deepEqual(f.errors,[]);
+});
