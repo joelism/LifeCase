@@ -178,7 +178,7 @@ function tomorrowOnHome(tomorrow) {
     '<button class="text-button" type="button" data-calendar-tomorrow aria-label="Morgen im Kalender öffnen">' + icon('right', 18) + '</button></section>';
 }
 
-export function dashboard(rows, loading, connected, { name = '', suggestions = 0, tomorrow, sleep = '' } = {}) {
+export function dashboard(rows, loading, connected, { name = '', suggestions = 0, tomorrow, sleep = '', briefing = '' } = {}) {
   const day = today();
   const active = rows.filter(isActive);
   const current = groupWorkdays(displayedAgenda(active, connected.events))
@@ -198,7 +198,7 @@ export function dashboard(rows, loading, connected, { name = '', suggestions = 0
       'Alle ' + current.length + ' anzeigen' : 'Zum Kalendertag', 'calendar-today') + '</div>' +
     (visible.length ? '<ol class="focus-timeline">' + visible.map(timelineEntry).join('') + '</ol>' : '<div class="focus-empty" role="status">' +
       icon('calendar', 22) + '<p>' + esc(status) + '</p></div>') +
-    (visible.length ? externalStatus(connected) : '') + '</section>' + alert + '</div>';
+    (visible.length ? externalStatus(connected) : '') + '</section>' + briefing + alert + '</div>';
 }
 
 export function dailyDetails(rows, loading, connected, { suggestions = 0, commitments = {}, briefing = '', sleep = '' } = {}) {
