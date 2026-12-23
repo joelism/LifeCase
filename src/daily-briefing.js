@@ -49,6 +49,27 @@ export function briefingSnapshot(rows, events, suggestions = 0, now = new Date()
   return { options, facts: { day, days, overdue, openTasks, reminders, expiring, suggestions, actions: Object.keys(options) } };
 }
 
+export function homeBriefing(snapshot, partial = false) {
+  const { days, overdue, reminders, suggestions } = snapshot.facts;
+  const { appointments, shifts, tasks, overlaps, tight } = days[0];
+  const today = [
+    appointments && appointments + (appointments === 1 ? ' Termin' : ' Termine'),
+    shifts && shifts + (shifts === 1 ? ' Schicht' : ' Schichten'),
+    tasks && tasks + (tasks === 1 ? ' Aufgabe oder Frist' : ' Aufgaben und Fristen'),
+  ].filter(Boolean).join(' · ') || (partial ? 'Noch keine Einträge geladen' : 'Keine datierten Einträge');
+  const attention = [
+    overdue && overdue + (overdue === 1 ? ' überfällige Aufgabe' : ' überfällige Aufgaben'),
+    reminders && reminders + (reminders === 1 ? ' fällige Erinnerung' : ' fällige Erinnerungen'),
+    suggestions && suggestions + (suggestions === 1 ? ' Terminvorschlag' : ' Terminvorschläge'),
+    overlaps ? 'Überschneidungen im Kalender' : tight ? 'Knappe Terminabstände' : '',
+  ].filter(Boolean).join(' · ');
+  return '<section class="panel daily-briefing" aria-labelledby="home-briefing-title"><div class="panel-head"><h2 id="home-briefing-title">' +
+    icon('sun', 19) + 'Dein Tagesbrief</h2></div><div class="panel-body"><p>' + esc(today) + '</p>' +
+    (attention ? '<p class="briefing-alerts">' + esc(attention) + '</p>' : '') +
+    (partial ? '<p class="muted">Der Kalender ist noch nicht vollständig geladen.</p>' : '') +
+    '<div class="actions">' + button('Tagesbrief öffnen', 'view', 'Tagesbrief', 'arrow') + '</div></div></section>';
+}
+
 export function makeDailyBriefing(ctx) {
   let requested = '';
   let result = null;
@@ -95,5 +116,5 @@ export function makeDailyBriefing(ctx) {
       (brief ? '<p>' + esc(brief.text) + '</p>' : '') +
       (offer ? '<div class="actions">' + button(...offer) + '</div>' : '') + '</div></section>';
   }
-  return { refresh, reset, view };
+  return { refresh, reset, view, home: homeBriefing };
 }
