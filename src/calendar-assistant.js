@@ -154,6 +154,20 @@ export function interpretAppointment(input, draft = null, reference = new Date()
   return { status: 'ready', draft: next };
 }
 
+// The dedicated quick-entry field is only for a single new appointment. Its
+// preview is local and must never turn a question, a correction, or an uncertain
+// date/time into a saved appointment.
+export function interpretQuickAppointment(input, reference = new Date()) {
+  const text = String(input ?? '').trim().replace(/^termin\s*:\s*/iu, '');
+  if (!text) return { status: 'missing_title' };
+  if (/[?;\n]/u.test(text) || /\b(?:vielleicht|eventuell|circa|ca|ungefähr|gegen|zwischen|irgendwann|ab|nicht|kein\w*|verschiebe\w*|ändere\w*|korrigier\w*|absage\w*|stornier\w*|schicht|arbeitsschicht|arbeitszeit|danach|anschliessend)\b/iu.test(text)
+      || interpretWorkShift(text, reference) || interpretTask(text, reference)) return { status: 'unsupported' };
+  const result = interpretAppointment(text, null, reference);
+  if (result.status === 'ready' && /^(?:termin|treffen|gespräch|besprechung)$/iu.test(result.draft.title))
+    return { status: 'missing_title', draft: result.draft };
+  return result;
+}
+
 // Recognise an explicit work statement, not an appointment involving work.
 export function interpretWorkShift(input, reference = new Date()) {
   const text = String(input ?? '').trim();

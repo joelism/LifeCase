@@ -397,3 +397,45 @@ test('mobile chat opens an explicit shift as an editable unsaved Arbeitsschicht'
   assert.deepEqual(f.calendarWrites,[]);
   assert.deepEqual(f.AI,[]);
 });
+
+test('quick capture previews and saves one appointment without the language model; uncertain input creates nothing', async t => {
+  const f = await fixture(t, false, 'scan');
+  const page = f.page;
+  await page.getByRole('button',{name:'Erfassen',exact:true}).click();
+  await page.locator('[data-capture-kind="Termin"]').click();
+  const field = page.getByRole('textbox',{name:'Termin in einem Satz'});
+  const save = page.getByRole('button',{name:'Termin speichern',exact:true});
+  await field.fill('Morgen oder Samstag um 15:30 Kontrolltermin');
+  assert.equal(await save.isDisabled(),true);
+  assert.equal(f.scanWrites.length,0);
+  await field.fill('Morgen um 15:30 Kontrolltermin');
+  await page.getByText(/Kontrolltermin · .*15:30 Uhr/).waitFor();
+  assert.equal(await save.isEnabled(),true);
+  await save.click();
+  await page.getByText(/«Kontrolltermin» eingetragen/).waitFor();
+  assert.equal(f.scanWrites.length,1);
+  assert.equal(f.scanWrites[0].fields.title,'Kontrolltermin');
+  assert.equal(f.scanWrites[0].fields.time,'15:30');
+  assert.equal(f.scanWrites[0].fields.kind,'Termin');
+  assert.equal(f.AI.length,0);
+  await page.getByRole('button',{name:'Weiterer Termin'}).click();
+  await field.fill('Morgen um 15:30 Kontrolltermin');
+  await save.click();
+  await page.getByText(/bereits im Kalender/).waitFor();
+  assert.equal(f.scanWrites.length,1);
+  assert.equal(f.AI.length,0);
+  assert.deepEqual(f.errors,[]);
+});
+
+test('home automatically shows today’s local briefing without an AI call and opens full details', async t => {
+  const f = await fixture(t, false, true);
+  const page = f.page;
+  await page.getByRole('heading',{name:'Dein Tagesbrief',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Tagesbrief öffnen',exact:true}).waitFor();
+  assert.equal(f.briefingCalls.length,0);
+  await page.getByRole('button',{name:'Tagesbrief öffnen',exact:true}).click();
+  await page.getByRole('heading',{name:'Tagesbrief',exact:true,level:1}).waitFor();
+  await page.getByText('Dein Überblick.',{exact:true}).waitFor();
+  assert.ok(f.briefingCalls.length>=1);
+  assert.deepEqual(f.errors,[]);
+});

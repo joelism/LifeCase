@@ -5,7 +5,7 @@ import { openAppointmentDraft, readAppointmentDraft } from './appointment-dialog
 import { assistantChronicleFields, dossierEntries, findAssistantDossier, reviewChronicleDossier } from './assistant-dossiers.js';
 import { archive, records, saveIntakeRecord, saveRecord, message, userError } from './backend.js';
 import { connection } from './connections-api.js';
-import { appointmentDayQuestion, calendarRecordTitle, duplicateAppointment, interpretAppointment, interpretTask, interpretWorkShift } from './calendar-assistant.js';
+import { appointmentDayQuestion, calendarRecordTitle, duplicateAppointment, interpretAppointment, interpretQuickAppointment, interpretTask, interpretWorkShift } from './calendar-assistant.js';
 import { displayedAgenda, expandEvents, providers } from './connected-model.js';
 import { editRecord, errorAt, openDialog } from './editor.js';
 import { icon } from './icons.js';
@@ -46,9 +46,11 @@ export function makeAssistant(ctx, currentAccounts) {
   let agendaDay = '';
   let agendaEntries = [];
   let showOtherMailQuestions = false;
+  let quickMessage = '';
+  let quickBusy = false;
   const add = (side, text, record = '', label = 'Eintrag ansehen', modelText = '') => { history = [...history.slice(-11), { side, text, record, label, modelText }]; };
   const workspace = makeWorkspace(ctx,add);
-  function reset() { workspace.reset(); history = []; draft = null; proposal = null; target = ''; busy = false; lastDate = ''; pendingMessage = ''; aiAvailable = null; pendingCase = null; pendingAppointment = null; lastChronicleId = ''; sleepEditingDay = ''; agendaDay = ''; agendaEntries = []; showOtherMailQuestions = false; }
+  function reset() { workspace.reset(); history = []; draft = null; proposal = null; target = ''; busy = false; lastDate = ''; pendingMessage = ''; aiAvailable = null; pendingCase = null; pendingAppointment = null; lastChronicleId = ''; sleepEditingDay = ''; agendaDay = ''; agendaEntries = []; showOtherMailQuestions = false; quickMessage = ''; quickBusy = false; }
 
   function openSleepQuestion() {
     const sleep = ctx.sleepCheckIn();
@@ -214,7 +216,15 @@ export function makeAssistant(ctx, currentAccounts) {
     });
   }
 
-  async function storeAppointment(candidate, epoch, dossier = null) {
+  async function storeAppointment(candidate, epoch, dossier = null, quick = false) {
+    const report = (reply, record = '') => {
+      if (!quick) {
+        lastDate = candidate.date;
+        draft = null;
+        add('assistant', reply, record);
+      }
+      return { reply, record };
+    };
     const known = await agendaFor(candidate.date);
     if (epoch !== ctx.epoch()) return;
     const found = duplicateAppointment(known.entries, candidate);
@@ -224,11 +234,9 @@ export function makeAssistant(ctx, currentAccounts) {
         const updated = await saveRecord('Kalender', { ...found.row.fields, caseIds: [...linked, dossier.id] }, found.row);
         if (epoch !== ctx.epoch()) return;
         ctx.addRecord(updated);
-        add('assistant', '«' + candidate.title + '» ist mit «' + nameOf(dossier) + '» verknüpft.', updated.id);
-      } else add('assistant', '«' + candidate.title + '» steht am ' + showDate(candidate.date) + ' um ' + candidate.time + ' bereits im Kalender.', found.row?.id);
-      lastDate = candidate.date;
-      draft = null;
-      return;
+        return report('«' + candidate.title + '» ist mit «' + nameOf(dossier) + '» verknüpft.', updated.id);
+      }
+      return report('«' + candidate.title + '» steht am ' + showDate(candidate.date) + ' um ' + candidate.time + ' bereits im Kalender.', found.row?.id);
     }
     const hash = await sha256(new Blob([JSON.stringify([candidate.date, candidate.time, candidate.title.normalize('NFKC').toLocaleLowerCase('de-CH')])]));
     if (epoch !== ctx.epoch()) return;
@@ -238,17 +246,102 @@ export function makeAssistant(ctx, currentAccounts) {
     if (epoch !== ctx.epoch()) return;
     ctx.addRecord(saved);
     const spacing = displayedAgenda([saved, ...known.originals.filter(row => row.id !== saved.id)], known.events).find(row => row.row?.id === saved.id)?.spacing;
-    lastDate = candidate.date;
     const end = candidate.endTime ? '–' + (candidate.endDate ? showDate(candidate.endDate) + ' ' : '') + candidate.endTime : '';
     let reply = '«' + nameOf(saved) + '» eingetragen.\n' + showDate(candidate.date) + ' · ' + candidate.time + end + ' Uhr.';
-    if (candidate.location && candidate.appointmentCheckIn) reply += '\n' + candidate.location + '.';
+    if (candidate.location && (candidate.appointmentCheckIn || quick)) reply += '\n' + candidate.location + '.';
     if (value(saved, 'appointmentCheckIn') === 'pending') reply += '\nIch frage nach dem Termin nochmals nach.';
     if (dossier) reply += '\nDossier «' + nameOf(dossier) + '».';
     if (spacing === 'Knapp') reply += ' Ein anderer Termin liegt knapp daneben.';
     if (spacing === 'Überschneidung') reply += ' Der Termin überschneidet sich mit einem anderen Eintrag.';
     if (known.incomplete) reply += ' Der Abgleich mit externen Kalendern war gerade nicht vollständig.';
-    add('assistant', reply, saved.id);
-    draft = null;
+    return report(reply, saved.id);
+  }
+  // This path does not depend on AI availability or disclose appointment text
+  // to a model. Only a visible, unambiguous preview can be confirmed.
+  function openQuickAppointment() {
+    if (quickBusy) { ctx.notify('Der Termin wird gerade gespeichert.'); return; }
+    const dialog = openDialog('Termin erfassen',
+      '<label class="input-wrap">Termin in einem Satz<textarea name="quickAppointment" rows="2" maxlength="400" ' +
+      'placeholder="Morgen um 15:30 Kontrolltermin" autocomplete="off" enterkeyhint="done" required>' + esc(quickMessage) +
+      '</textarea></label><p class="hint" data-quick-preview role="status"></p>' +
+      '<p class="form-error" role="alert" hidden></p>',
+      button('Formular verwenden', 'quick-appointment-form', '', 'calendar') +
+      button('Assistent öffnen', 'quick-appointment-chat', '', 'chat') +
+      '<button type="submit" class="button primary" data-quick-save disabled>Termin speichern</button>', true);
+    const form = dialog.querySelector('form');
+    const field = form.elements.quickAppointment;
+    const save = form.querySelector('[data-quick-save]');
+    const preview = form.querySelector('[data-quick-preview]');
+    const getResult = () => interpretQuickAppointment(field.value);
+    let lastPreview = null;
+    const draw = () => {
+      quickMessage = field.value;
+      const parsed = getResult();
+      lastPreview = parsed.status === 'ready' ? JSON.stringify(parsed.draft) : null;
+      save.disabled = quickBusy || parsed.status !== 'ready';
+      if (!field.value.trim()) {
+        preview.textContent = 'Name, Tag und Uhrzeit genügen.';
+      } else if (parsed.status === 'ready') {
+        const row = parsed.draft;
+        preview.textContent = [row.title, showDate(row.date), row.time +
+          (row.endTime ? '–' + (row.endDate ? showDate(row.endDate) + ' ' : '') + row.endTime : '') + ' Uhr', row.location].filter(Boolean).join(' · ');
+      } else {
+        preview.textContent = parsed.status === 'unsupported' ? 'Bitte gib einen einzelnen, neuen Termin mit eindeutiger Uhrzeit ein oder öffne den Assistenten.' :
+          (parsed.status === 'ambiguous' && appointmentDayQuestion(field.value)) || prompts[parsed.status] || 'Bitte prüfe deine Angaben.';
+      }
+    };
+    field.addEventListener('input', draw);
+    form.querySelector('[data-quick-appointment-form]').addEventListener('click', () => {
+      const parsed = getResult();
+      const fields = parsed.status === 'ready' ? parsed.draft : { date: today() };
+      editRecord('Kalender', null, ctx, { ...fields, kind: 'Termin' });
+    });
+    form.querySelector('[data-quick-appointment-chat]').addEventListener('click', () => {
+      // Reuse the quick draft only when there is no unsent assistant draft.
+      const text = field.value.trim();
+      if (!pendingMessage && text) pendingMessage = text;
+      open();
+    });
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (quickBusy) return;
+      const parsed = getResult();
+      if (parsed.status !== 'ready' || lastPreview !== JSON.stringify(parsed.draft)) { draw(); return; }
+      const epoch = ctx.epoch();
+      const { type, provider } = careIdentity(parsed.draft);
+      // No inferred previous address or automatic health check-in: those are
+      // still available via the separate assistant review workflow.
+      const candidate = { ...parsed.draft, ...(type ? { appointmentType: type } : {}),
+        ...(provider ? { appointmentProvider: provider } : {}) };
+      const controls = [...form.querySelectorAll('button, textarea')];
+      quickBusy = true;
+      controls.forEach(control => { control.disabled = true; });
+      preview.textContent = 'Termin wird gespeichert …';
+      form.querySelector('.form-error').hidden = true;
+      try {
+        const result = await storeAppointment(candidate, epoch, null, true);
+        if (epoch !== ctx.epoch() || !result) return;
+        quickMessage = '';
+        if (!form.isConnected || !dialog.open) { ctx.notify(result.reply); return; }
+        openDialog('Termin erfasst', '<p role="status">' + esc(result.reply) + '</p>',
+          button('Weiterer Termin', 'capture-kind', 'Termin', 'plus') +
+          (result.record ? button('Termin öffnen', 'open', result.record, 'calendar') : '') +
+          button('Fertig', 'close', '', 'check', 'primary'));
+      } catch (error) {
+        if (epoch === ctx.epoch() && form.isConnected) errorAt(form, error);
+        else if (epoch === ctx.epoch()) ctx.notify(message(error));
+      } finally {
+        if (epoch === ctx.epoch()) {
+          quickBusy = false;
+          if (form.isConnected) {
+            controls.forEach(control => { control.disabled = false; });
+            draw();
+          }
+        }
+      }
+    });
+    draw();
+    field.focus();
   }
   async function addTask(result, epoch, dossier = null) {
     if (result.status !== 'ready') { add('assistant', prompts[result.status]); return; }
@@ -450,7 +543,7 @@ export function makeAssistant(ctx, currentAccounts) {
       shownSleep = openSleepQuestion();
       thread.innerHTML = content(shownSleep);
       scrollToEnd();
-      submit.disabled = busy;
+      submit.disabled = busy || aiAvailable === null;
     };
     trackViewport(dialog, form, scrollToEnd);
     field.addEventListener('input', () => { pendingMessage = field.value; });
@@ -613,7 +706,7 @@ export function makeAssistant(ctx, currentAccounts) {
     ctx.refreshMailSuggestions().finally(() => { if (mailEpoch === ctx.epoch() && form.isConnected) draw(); });
     if (autoLunch && !proposal) run(find);
   }
-  return { open, reset };
+  return { open, openQuickAppointment, reset };
 }
 
 // Keep the composer above the iOS keyboard and the message list independently scrollable.

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appointmentDayQuestion, duplicateAppointment, interpretAppointment, markCalendarSpacing } from '../src/calendar-assistant.js';
+import { appointmentDayQuestion, duplicateAppointment, interpretAppointment, interpretQuickAppointment, markCalendarSpacing } from '../src/calendar-assistant.js';
 import { calendarEntries, monthBefore, reminderDue } from '../src/model.js';
 import { displayedAgenda } from '../src/connected-model.js';
 import { authorizationUrl, driveOriginal, listDriveFiles } from '../supabase/functions/lifecase-connect/providers.js';
@@ -121,4 +121,18 @@ test('Google Docs are visible and only the selected document is exported as a PD
   assert.match(urls[0].searchParams.get('q'),/google-apps.document/);
   assert.match(urls.at(-1).pathname,/files\/google-doc\/export$/);
   assert.equal(urls.at(-1).searchParams.get('mimeType'),'application/pdf');
+});
+
+test('quick entry previews one explicit Swiss appointment and rejects uncertainty or other intents', () => {
+  const now = new Date('2026-12-23T23:20:00Z');
+  assert.deepEqual(interpretQuickAppointment('Morgen 15:30 Gespräch mit Max im Büro', now), {
+    status: 'ready', draft: { date: '2026-12-25', time: '15:30', endTime: '', title: 'Gespräch mit Max', location: 'Büro' },
+  });
+  assert.equal(interpretQuickAppointment('Morgen um 15 Uhr Termin: Kontrolle', now).status,'ready');
+  assert.equal(interpretQuickAppointment('Kontrolltermin morgen', now).status,'missing_time');
+  assert.equal(interpretQuickAppointment('morgen 15:30', now).status,'missing_title');
+  assert.equal(interpretQuickAppointment('Morgen oder Samstag 15:30 Kontrolltermin', now).status,'ambiguous');
+  for (const text of ['Morgen vielleicht 15:30 Kontrolltermin', 'Kontrolltermin morgen gegen 15 Uhr',
+    'Ist morgen 15:30 der Kontrolltermin?', 'Morgen arbeite ich von 8 bis 17 Uhr', 'Aufgabe: Morgen 15 Uhr anrufen',
+    'Morgen 15 Uhr Termin verschieben']) assert.equal(interpretQuickAppointment(text,now).status,'unsupported',text);
 });

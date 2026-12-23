@@ -225,11 +225,16 @@ async function saveSleepMorning(answer, epoch) {
   render();
 }
 function mainView(sleep) {
-  if (state.view === 'Übersicht') return dashboard(state.rows, state.loading, connected.state, {
-    name: profileName(state.session?.user), suggestions: daily.state.suggestions.length,
-    tomorrow: homeTomorrowInsight(state.rows, { calendarIncomplete: !lastSync || Boolean(state.error) }),
-    sleep: sleep ? renderSleepPlan(sleep, connected.state.recentSleep, { compact: true }) : '',
-  });
+  if (state.view === 'Übersicht') {
+    const snapshot = !state.loading && !connected.state.calendarLoading && lastSync > 0 ?
+      briefingSnapshot(state.rows, connected.state.events, daily.state.suggestions.length) : null;
+    return dashboard(state.rows, state.loading, connected.state, {
+      name: profileName(state.session?.user), suggestions: daily.state.suggestions.length,
+      tomorrow: homeTomorrowInsight(state.rows, { calendarIncomplete: !lastSync || Boolean(state.error) }),
+      sleep: sleep ? renderSleepPlan(sleep, connected.state.recentSleep, { compact: true }) : '',
+      briefing: snapshot ? briefing.home(snapshot, Boolean(state.error || connected.state.calendarErrors.length)) : '',
+    });
+  }
   if (state.view === 'Tagesbrief') {
     const suggestions = daily.state.suggestions.length;
     const ready = !state.loading && !connected.state.calendarLoading && lastSync > 0;
@@ -363,10 +368,11 @@ async function acceptSession(session) {
     connected.activate();
     connected.consumeReturn();
     const url = new URL(location.href);
-    if (url.searchParams.get('lcView') === 'reminders') {
+    const targetView = url.searchParams.get('lcView');
+    if (targetView === 'reminders' || targetView === 'briefing') {
       url.searchParams.delete('lcView');
       history.replaceState(null, '', url);
-      go('Erinnerungen');
+      go(targetView === 'briefing' ? 'Tagesbrief' : 'Erinnerungen');
     }
     await sync();
   }
@@ -497,7 +503,7 @@ function reminderPage() {
   return heading('Erinnerungen', dateAction) + checkInPanel(appointmentCheckIns(state.rows)) + followupAlert + panel('Jetzt fällig', due.length ? due.map(item => recordRow(item.row, '', item)).join('') :
     empty('bell', 'Keine fälligen Erinnerungen')) +
     panel('Auf diesem Gerät', '<div class="panel-body settings-content"><p>' + (canPush ?
-      'LifeCase meldet den Ablauf von Rezepten und Arztzeugnissen einen Kalendermonat vorher. Die Push-Nachricht zeigt keine Gesundheitsdetails.' :
+      'LifeCase meldet den Ablauf von Rezepten und Arztzeugnissen einen Kalendermonat vorher. Zusätzlich erhältst du um 08:00 Uhr einen Hinweis auf deinen Tagesbrief. Push-Nachrichten zeigen keine privaten Details.' :
       'Auf dem iPhone kannst du Push aktivieren, wenn du LifeCase in Safari zum Home-Bildschirm hinzufügst und es von dort öffnest.') + '</p>' +
       (pushAction ? '<div class="actions">' + pushAction + '</div>' : '') + '</div>');
 }
@@ -590,7 +596,10 @@ document.addEventListener('click', async event => {
     render();
     if (!state.menu) app.querySelector('.bottom-nav [data-menu]')?.focus();
   } else if ('quick' in action) quick();
-  else if ('captureKind' in action) editRecord('Kalender', null, ctx, { date: today(), kind: action.captureKind === 'Aufgabe' ? 'Aufgabe' : 'Termin' });
+  else if ('captureKind' in action) {
+    if (action.captureKind === 'Termin') assistant.openQuickAppointment();
+    else editRecord('Kalender', null, ctx, { date: today(), kind: 'Aufgabe' });
+  }
   else if ('sleepSettings' in action) openSleepSettings();
   else if ('assistantSleep' in action) assistant.open(false, action.assistantSleep);
   else if ('careCheckIn' in action) openAppointmentCheckIn(action.careCheckIn, ctx);
@@ -763,6 +772,13 @@ if (!providerReturnPage(new URL(location.href), app)) try {
 }
 
 navigator.serviceWorker?.addEventListener('message', event => {
-  if (!state.verified || event.data?.type !== 'open-reminders') return;
-  go('Erinnerungen');
+  const type = event.data?.type;
+  if (!['open-reminders', 'open-briefing'].includes(type)) return;
+  if (!state.verified) {
+    const url = new URL(location.href);
+    url.searchParams.set('lcView', type === 'open-briefing' ? 'briefing' : 'reminders');
+    history.replaceState(null, '', url);
+    return;
+  }
+  go(type === 'open-briefing' ? 'Tagesbrief' : 'Erinnerungen');
 });
