@@ -982,7 +982,7 @@ dialog:has(.assistant-thread) .dialog-head{padding-bottom:10px}
  .top-actions{gap:0}
  .main{padding:calc(12px + env(safe-area-inset-top)) 20px calc(150px + env(safe-area-inset-bottom))}
  .heading{display:block;margin-bottom:16px}
- .heading h1,.home-head h1{min-height:36px;margin-right:96px}
+ .heading h1,.home-head h1{min-height:36px;margin-right:88px;font-size:clamp(23px,7.6vw,31px);line-height:36px;overflow-wrap:anywhere;-webkit-hyphens:auto;hyphens:auto}
  .heading p{display:none}
  .heading .actions{gap:0 22px;margin-top:4px}
  .heading .actions .button{padding:0;background:none;color:var(--accent);font-size:16px;font-weight:550;gap:6px}

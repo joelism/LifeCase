@@ -486,3 +486,22 @@ test('home keeps the longest date and an all-day label on one line at iPhone wid
   }
   assert.deepEqual(f.errors,[]);
 });
+
+test('page titles stay clear of the header tools and never widen a small screen', async t => {
+  const f = await fixture(t);
+  const {page} = f;
+  for (const width of [320,390]) {
+    await page.setViewportSize({width,height:740});
+    for (const view of ['Gesundheitsdaten','Entscheidungen','Verbindungen','Terminprüfung','Arztzeugnisse']) {
+      await page.getByRole('button',{name:'Mehr',exact:true}).click();
+      await page.locator('[data-view="' + view + '"]:visible').first().click();
+      const fit = await page.locator('main h1').evaluate(el => {
+        const range = document.createRange(); range.selectNodeContents(el);
+        return range.getBoundingClientRect().right <= document.querySelector('.top-actions .find').getBoundingClientRect().left + 14 &&
+          document.documentElement.scrollWidth <= innerWidth;
+      });
+      assert.equal(fit, true, view + ' at ' + width + 'px');
+    }
+  }
+  assert.deepEqual(f.errors,[]);
+});
