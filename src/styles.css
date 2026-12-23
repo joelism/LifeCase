@@ -626,7 +626,7 @@ dialog:has(.assistant-thread) .dialog-head h2{font-size:19px}
 .focus-timeline{list-style:none;margin:0;padding:0}
 .focus-timeline li{border-top:1px solid var(--line)}
 .focus-entry,.home-tomorrow{display:grid;align-items:center;gap:12px;width:100%;min-height:60px;padding:10px 16px}
-.focus-entry{grid-template-columns:58px 32px minmax(0,1fr) auto;background:none;text-align:left}
+.focus-entry{grid-template-columns:66px 32px minmax(0,1fr) auto;background:none;text-align:left}
 .focus-entry:hover{background:var(--soft)}
 .focus-entry:focus-visible{outline-offset:-3px}
 .focus-entry.is-past{color:var(--faint)}
@@ -636,8 +636,8 @@ dialog:has(.assistant-thread) .dialog-head h2{font-size:19px}
 .focus-time,.focus-entry-copy{display:grid;gap:1px;min-width:0;overflow-wrap:anywhere}
 .focus-time{font-variant-numeric:tabular-nums}
 .focus-time strong{font-size:15px;font-weight:650}
-.focus-entry.is-untimed .focus-time strong{font-size:12px;font-weight:550;color:var(--muted)}
-.focus-entry-copy strong{font-size:15px;font-weight:650;line-height:1.3}
+.focus-entry.is-untimed .focus-time strong{white-space:nowrap;font-size:12px;font-weight:550;color:var(--muted)}
+.focus-entry-copy strong{-webkit-hyphens:auto;hyphens:auto;font-size:15px;font-weight:650;line-height:1.3}
 .focus-entry-copy small,.focus-time small{font-size:12px;line-height:1.35}
 .focus-entry>svg,.home-tomorrow>.text-button svg{color:var(--faint)}
 .focus-marker{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:10px;color:var(--accent);background:var(--blue-bg)}
@@ -843,3 +843,4 @@ summary{min-height:44px}
  .dialog-foot:has(.button:nth-of-type(3)) .button:not(.primary)>svg{display:none}
  .dialog-foot:has(.button:nth-of-type(3)) .button.primary{flex-basis:100%;font-size:15px}
 }
+@media(max-width:350px){.focus-entry{grid-template-columns:62px minmax(0,1fr) auto}.focus-entry .focus-marker{display:none}}

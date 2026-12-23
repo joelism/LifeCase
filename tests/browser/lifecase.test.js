@@ -91,7 +91,8 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
       const p=req.postDataJSON();
       switch(p.action){
         case 'status': return json(route,{accounts:{microsoft:{connected:true,available:true,email:account,accountRef:'account',mailDrafts:allowed}},callback:''});
-        case 'calendar': return json(route,{events:agendaFixture?[{id:'outlook-appointment',provider:'microsoft',date:day,endDate:day,time:'09:00',endTime:'09:30',title:'Bestätigter Termin'}]:[]});
+        case 'calendar': return json(route,{events:agendaFixture?[{id:'outlook-appointment',provider:'microsoft',date:day,endDate:day,time:'09:00',endTime:'09:30',title:'Bestätigter Termin'},
+          ...(homeFixture?[{id:'outlook-holiday',provider:'microsoft',date:day,endDate:day,time:'',endTime:'',allDay:true,title:'Feiertag'}]:[])]:[]});
         case 'assistant-status': return json(route,{available:true});
         case 'assistant-briefing': briefingCalls.push(p); return json(route,{action:'briefing',text:'Dein Überblick.',help:''});
         case 'mail': return json(route,{rows:[],next:''});
@@ -464,5 +465,24 @@ test('home lists tomorrow’s appointments beside the shift, and the whole menu 
   await page.locator('[data-capture-kind="Termin"]').click();
   await page.getByRole('textbox',{name:'Termin in einem Satz'}).waitFor();
   assert.deepEqual(f.calendarWrites,[]);
+  assert.deepEqual(f.errors,[]);
+});
+
+test('home keeps the longest date and an all-day label on one line at iPhone widths', async t => {
+  const f = await fixture(t, false, true, 'confirmed');
+  const {page} = f;
+  const label = page.locator('.focus-agenda .focus-time strong').filter({hasText:'Ganztägig'});
+  await label.waitFor();
+  await page.locator('.focus-heading time').evaluate(el => { el.textContent = 'Donnerstag, 24. Dezember'; });
+  for (const width of [375,390,393,430]) {
+    await page.setViewportSize({width,height:852});
+    for (const target of [label, page.locator('.focus-heading time')]) {
+      const fit = await target.evaluate(el => {
+        const range = document.createRange(); range.selectNodeContents(el);
+        return range.getClientRects().length === 1 && range.getBoundingClientRect().right <= el.parentElement.getBoundingClientRect().right + 0.5;
+      });
+      assert.equal(fit, true, 'label stays on one line at ' + width + 'px');
+    }
+  }
   assert.deepEqual(f.errors,[]);
 });

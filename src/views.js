@@ -10,7 +10,6 @@ import { CH_ZONE, calendarEntries, dateOf, isActive, nameOf, recordSections, rem
 import { isOpenTask, planningKinds } from './planning.js';
 import { profileInitials, profileName } from './profile.js';
 
-const labels = new Intl.DateTimeFormat('de-CH', { dateStyle: 'full', timeZone: CH_ZONE });
 const monthFormat = new Intl.DateTimeFormat('de-CH', { month: 'long', year: 'numeric', timeZone: CH_ZONE });
 const dayHeading = new Intl.DateTimeFormat('de-CH', { weekday: 'long', day: 'numeric', month: 'long', timeZone: CH_ZONE });
 const shortMonth = new Intl.DateTimeFormat('de-CH', { month: 'short', timeZone: CH_ZONE });
@@ -204,7 +203,7 @@ export function dashboard(rows, loading, connected, { name = '', suggestions = 0
   const brief = briefing || (waiting ? '<section class="daily-briefing is-loading" role="status"><p>Dein Tagesbrief wird geladen …</p></section>' : '');
   const tomorrowItems = tomorrow ? timedFirst(agenda.filter(item => item.date === tomorrow.date && item.kind !== 'Schicht')) : [];
   return '<div class="today-focus"><header class="focus-heading"><div><time datetime="' + esc(day) + '">' +
-    esc(labels.format(new Date())) + '</time><h1>Heute</h1><p>' + esc(name ? 'Hey, ' + name : 'Schön, dass du da bist.') +
+    esc(dayHeading.format(new Date())) + '</time><h1>Heute</h1><p>' + esc(name ? 'Hey, ' + name : 'Schön, dass du da bist.') +
     '</p></div>' + button('Erfassen', 'quick', '', 'plus', 'primary') + '</header>' +
     (brief || alert ? '<div class="home-brief panel">' + brief + alert + '</div>' : '') +
     '<section class="focus-agenda panel" aria-labelledby="focus-agenda-title">' +
