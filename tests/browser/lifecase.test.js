@@ -291,9 +291,9 @@ test('new layout gives iPhone-sized screens direct everyday actions and a keyboa
   assert.equal(await mobile.getByRole('button',{name:'Scannen',exact:true}).count(),1);
   assert.equal(await mobile.getByRole('button',{name:/Chat mit LifeCase/}).count(),1);
   assert.equal(await page.locator('main .focus-agenda').count(), 1);
-  const welcome = page.locator('.focus-heading');
-  assert.equal(await welcome.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(20, 40, 78)');
-  assert.ok((await welcome.boundingBox()).height < 155, 'welcome stays compact on the iPhone viewport');
+  assert.ok((await page.locator('.home-head').boundingBox()).height < 80, 'title stays compact on the iPhone viewport');
+  const capture = await page.getByRole('button',{name:'Erfassen',exact:true}).boundingBox();
+  assert.ok(capture.width >= 44 && capture.height >= 44 && capture.y > 650, 'capture stays within thumb reach');
   assert.equal(await page.locator('.focus-entry').count(), 2);
   assert.equal(await page.locator('.focus-entry').first().getByText('09:00',{exact:true}).count(),1);
   await page.getByRole('button',{name:'1 Terminvorschlag prüfen',exact:true}).waitFor();
@@ -353,7 +353,7 @@ test('captures the finished light and dark interface with synthetic records', {s
   await page.locator('html[data-theme=dark]').waitFor();
   await page.screenshot({path:process.env.LIFECASE_QA_DIR+'/lifecase-desktop-dark.png',animations:'disabled'});
   const action = page.locator('.focus-agenda');
-  assert.equal(await action.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(18, 29, 49)');
+  assert.equal(await action.evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)');
 });
 
 
@@ -473,13 +473,13 @@ test('home keeps the longest date and an all-day label on one line at iPhone wid
   const {page} = f;
   const label = page.locator('.focus-agenda .focus-time strong').filter({hasText:'Ganztägig'});
   await label.waitFor();
-  await page.locator('.focus-heading time').evaluate(el => { el.textContent = 'Donnerstag, 24. Dezember'; });
+  await page.locator('.home-head time').evaluate(el => { el.textContent = 'Donnerstag, 24. Dezember'; });
   for (const width of [375,390,393,430]) {
     await page.setViewportSize({width,height:852});
-    for (const target of [label, page.locator('.focus-heading time')]) {
+    for (const target of [label, page.locator('.home-head time')]) {
       const fit = await target.evaluate(el => {
         const range = document.createRange(); range.selectNodeContents(el);
-        return range.getClientRects().length === 1 && range.getBoundingClientRect().right <= el.parentElement.getBoundingClientRect().right + 0.5;
+        return range.getClientRects().length === 1 && range.getBoundingClientRect().right <= el.closest('.focus-time, .home-head').getBoundingClientRect().right + 0.5;
       });
       assert.equal(fit, true, 'label stays on one line at ' + width + 'px');
     }

@@ -232,7 +232,8 @@ function mainView(sleep) {
       name: profileName(state.session?.user), suggestions: daily.state.suggestions.length,
       tomorrow: homeTomorrowInsight(state.rows, { calendarIncomplete: !lastSync || Boolean(state.error) }),
       sleep: sleep ? renderSleepPlan(sleep, connected.state.recentSleep, { compact: true }) : '',
-      briefing: snapshot ? briefing.home(snapshot, Boolean(state.error || connected.state.calendarErrors.length)) : '',
+      // Pending proposals have their own row on Home, so the brief does not repeat them.
+      briefing: snapshot ? briefing.home({ ...snapshot, facts: { ...snapshot.facts, suggestions: 0 } }, Boolean(state.error || connected.state.calendarErrors.length)) : '',
     });
   }
   if (state.view === 'Tagesbrief') {

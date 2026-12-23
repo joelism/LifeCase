@@ -139,10 +139,11 @@ const minutes = time => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5))
 const isPast = (item, now) => Boolean(item.time) && !(item.endDate && item.endDate > item.date) &&
   (item.endTime ? minutes(item.endTime) <= now : minutes(item.time) + 60 <= now);
 
+const markerKind = item => item.kind === 'Schicht' ? 'work' : planningKinds.includes(item.kind) ? 'task' : item.kind === 'Arztbesuch' ? 'visit' : 'event';
+
 function timelineEntry(item, phase = '') {
   const event = item.external;
   const row = item.row;
-  const [symbol, color] = item.kind === 'Schicht' ? ['briefcase', 'positive'] : kindStyle[item.kind] ?? ['calendar', ''];
   const target = item.shifts ? ['workday', row.id] :
     event ? ['external-open', event.provider + '|' + event.id + '|' + event.date] : ['open', row.id];
   const detail = item.shifts ? ['Arbeitsschicht', lunchLabel(item.lunch)] :
@@ -151,7 +152,7 @@ function timelineEntry(item, phase = '') {
   const phaseLabel = { now: 'Jetzt', next: 'Als Nächstes' }[phase];
   const until = item.time && item.endTime && item.time !== item.endTime ? '<small>bis ' + esc(item.endTime) + '</small>' : '';
   return '<li><button type="button" class="focus-entry' + (phase ? ' is-' + phase : '') + (item.time ? '' : ' is-untimed') + '" data-' + target[0] + '="' + esc(target[1]) + '"><span class="focus-time"><strong>' +
-    esc(when) + '</strong>' + until + '</span><span class="focus-marker ' + color + '">' + icon(symbol, 16) + '</span>' +
+    esc(when) + '</strong>' + until + '</span><span class="focus-marker" data-kind="' + markerKind(item) + '" aria-hidden="true"></span>' +
     '<span class="focus-entry-copy"><strong>' + esc(event ? event.title : calendarRecordTitle(row)) + '</strong><small>' +
     (phaseLabel ? '<b>' + phaseLabel + '</b> · ' : '') + esc(detail.filter(Boolean).join(' · ')) + '</small>' + spacingTag(item) + '</span>' + icon('right', 15) + '</button></li>';
 }
@@ -168,11 +169,11 @@ function tomorrowOnHome(tomorrow, entries) {
   }).join('');
   const status = tomorrow.status === 'incomplete' ? 'Schichtplan noch nicht vollständig geladen.' : 'Keine Arbeitsschicht eingetragen.';
   const visible = entries.slice(0, 4);
-  return '<section class="home-next panel" aria-labelledby="home-next-title"><div class="home-section-head"><h2 id="home-next-title">Morgen</h2><time datetime="' +
+  return '<section class="home-next home-section panel" aria-labelledby="home-next-title"><div class="home-section-head"><h2 id="home-next-title">Morgen</h2><time datetime="' +
     esc(tomorrow.date) + '">' + esc(dayHeading.format(new Date(tomorrow.date + 'T12:00:00Z'))) + '</time></div>' +
-    '<div class="home-tomorrow' + (found ? '' : ' is-free') + '"><span class="focus-marker ' + (found ? 'positive' : '') + '">' + icon('briefcase', 16) +
-    '</span><div class="home-tomorrow-copy"><h3>' + (found === 1 ? 'Deine Arbeitsschicht' : found > 1 ? 'Deine Arbeitsschichten' : 'Arbeit') +
-    '</h3>' + (found ? '<ul>' + shiftRows + '</ul>' + (tomorrow.calendarIncomplete ? '<span class="muted">Weitere Schichten werden noch geprüft.</span>' : '') :
+    '<div class="home-tomorrow"><span class="home-tomorrow-label">Arbeit</span><span class="focus-marker" data-kind="' + (found ? 'work' : 'none') +
+    '" aria-hidden="true"></span><div>' + (found ? '<h3>' + (found === 1 ? 'Deine Arbeitsschicht' : 'Deine Arbeitsschichten') + '</h3><ul>' + shiftRows + '</ul>' +
+      (tomorrow.calendarIncomplete ? '<span class="muted">Weitere Schichten werden noch geprüft.</span>' : '') :
       '<span class="muted">' + status + '</span>') + '</div>' +
     '<button class="text-button" type="button" data-calendar-tomorrow aria-label="Morgen im Kalender öffnen">' + icon('right', 15) + '</button></div>' +
     (visible.length ? '<ol class="focus-timeline">' + visible.map(item => timelineEntry(item)).join('') + '</ol>' : '') +
@@ -202,13 +203,12 @@ export function dashboard(rows, loading, connected, { name = '', suggestions = 0
     jump(suggestions === 1 ? '1 Terminvorschlag prüfen' : suggestions + ' Terminvorschläge prüfen', 'view', 'Entscheidungen') + '</div>' : '';
   const brief = briefing || (waiting ? '<section class="daily-briefing is-loading" role="status"><p>Dein Tagesbrief wird geladen …</p></section>' : '');
   const tomorrowItems = tomorrow ? timedFirst(agenda.filter(item => item.date === tomorrow.date && item.kind !== 'Schicht')) : [];
-  return '<div class="today-focus"><header class="focus-heading"><div><time datetime="' + esc(day) + '">' +
-    esc(dayHeading.format(new Date())) + '</time><h1>Heute</h1><p>' + esc(name ? 'Hey, ' + name : 'Schön, dass du da bist.') +
-    '</p></div>' + button('Erfassen', 'quick', '', 'plus', 'primary') + '</header>' +
+  return '<header class="home-head"><div><h1>Heute</h1><p><time datetime="' + esc(day) + '">' + esc(dayHeading.format(new Date())) + '</time>' +
+    (name ? ' · ' + esc('Hey, ' + name) : '') + '</p></div>' + button('Erfassen', 'quick', '', 'plus', 'primary home-capture') + '</header><div class="today-focus">' +
     (brief || alert ? '<div class="home-brief panel">' + brief + alert + '</div>' : '') +
-    '<section class="focus-agenda panel" aria-labelledby="focus-agenda-title">' +
+    '<section class="focus-agenda home-section panel" aria-labelledby="focus-agenda-title">' +
     '<div class="home-section-head"><h2 id="focus-agenda-title">Tagesplan</h2>' + jump(current.length > visible.length ?
-      'Alle ' + current.length + ' anzeigen' : 'Zum Kalendertag', 'calendar-today') + '</div>' +
+      'Alle ' + current.length + ' anzeigen' : 'Kalender', 'calendar-today') + '</div>' +
     (visible.length ? '<ol class="focus-timeline">' + visible.map(item => timelineEntry(item, phaseOf(item))).join('') + '</ol>' : '<div class="focus-empty" role="status">' +
       icon('calendar', 20) + '<p>' + esc(status) + '</p></div>') +
     (visible.length ? externalStatus(connected) : '') + '</section>' +
