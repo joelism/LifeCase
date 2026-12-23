@@ -31,25 +31,27 @@ self.addEventListener('fetch', event => {
 self.addEventListener('push', event => {
   let kind;
   try { kind = event.data?.json()?.kind; } catch { return; }
-  if (kind !== 'expiry') return;
-  event.waitUntil(self.registration.showNotification('LifeCase · Ablauferinnerung', {
-    body: 'Ein Dokument läuft demnächst ab. Öffne LifeCase für die Einzelheiten.',
+  if (kind !== 'expiry' && kind !== 'briefing') return;
+  const briefing = kind === 'briefing';
+  event.waitUntil(self.registration.showNotification(briefing ? 'LifeCase · Guten Morgen' : 'LifeCase · Ablauferinnerung', {
+    body: briefing ? 'Öffne LifeCase für deinen heutigen Tagesbrief.' : 'Ein Dokument läuft demnächst ab. Öffne LifeCase für die Einzelheiten.',
     icon: new URL('icon-192.png', root).href,
-    tag: 'lifecase-document-expiry',
+    tag: briefing ? 'lifecase-daily-briefing' : 'lifecase-document-expiry',
   }));
 });
 self.addEventListener('notificationclick', event => {
-  if (event.notification.tag !== 'lifecase-document-expiry') return;
+  const briefing = event.notification.tag === 'lifecase-daily-briefing';
+  if (!briefing && event.notification.tag !== 'lifecase-document-expiry') return;
   event.notification.close();
   event.waitUntil((async () => {
     const pages = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const current = pages.find(page => new URL(page.url).pathname === root.pathname);
     if (current) {
       await current.focus();
-      current.postMessage({ type: 'open-reminders' });
+      current.postMessage({ type: briefing ? 'open-briefing' : 'open-reminders' });
     } else {
       const url = new URL(root);
-      url.searchParams.set('lcView', 'reminders');
+      url.searchParams.set('lcView', briefing ? 'briefing' : 'reminders');
       await self.clients.openWindow(url.href);
     }
   })());
