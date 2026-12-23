@@ -46,7 +46,7 @@ export async function managePush(service, user, action, values) {
   return { subscribed: false };
 }
 
-export async function deliverReminders(service) {
+async function deliverExpiries(service) {
   const [rows, keys] = await Promise.all([service.rpc('lifecase_due_push').then(get), keysFor(service)]);
   if (!keys || !rows.length) return { delivered: 0, failures: 0 };
   const byDevice = new Map();
@@ -81,4 +81,55 @@ export async function deliverReminders(service) {
     failures += batch.filter(result => result.status === 'rejected').length;
   }
   return { delivered, failures };
+}
+
+const zurichDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Zurich', year: 'numeric', month: '2-digit', day: '2-digit' });
+const zurichHour = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Zurich', hour: '2-digit', hourCycle: 'h23' });
+
+// Only existing opted-in devices receive a generic daily invitation to the locally
+// rendered briefing. There are no appointment names, health details or AI calls.
+export async function deliverBriefings(service, now = new Date()) {
+  if (zurichHour.format(now) !== '08') return { briefingDelivered: 0, briefingFailures: 0 };
+  const day = zurichDate.format(now);
+  const keys = await keysFor(service);
+  if (!keys) return { briefingDelivered: 0, briefingFailures: 0 };
+  const needsBriefing = 'briefing_sent_on.is.null,briefing_sent_on.lt.' + day;
+  const devices = get(await service.from('lifecase_push_devices').select('id,endpoint,p256dh,auth,briefing_sent_on')
+    .or(needsBriefing).order('id').limit(60));
+  let briefingDelivered = 0;
+  let briefingFailures = 0;
+  for (let offset = 0; offset < devices.length; offset += 8) {
+    const batch = await Promise.allSettled(devices.slice(offset, offset + 8).map(async device => {
+      const valid = validSubscription({ endpoint: device.endpoint, keys: { p256dh: device.p256dh, auth: device.auth } });
+      // An atomic per-device/day claim keeps overlapping scheduler executions from
+      // sending the same briefing twice. Release the claim on a retryable failure.
+      const claimed = get(await service.from('lifecase_push_devices').update({ briefing_sent_on: day })
+        .eq('id', device.id).or(needsBriefing).select('id').maybeSingle());
+      if (!claimed) return false;
+      try {
+        await webPush.sendNotification({ endpoint: valid.endpoint, keys: { p256dh: valid.p256dh, auth: valid.auth } },
+          JSON.stringify({ kind: 'briefing' }), { TTL: 12 * 3600, timeout: 7000, urgency: 'normal',
+            vapidDetails: { subject: 'https://joelism.github.io/LifeCase/', ...keys } });
+      } catch (error) {
+        if ([404, 410].includes(error.statusCode)) {
+          get(await service.from('lifecase_push_devices').delete().eq('id', device.id));
+          return false;
+        }
+        get(await service.from('lifecase_push_devices').update({ briefing_sent_on: device.briefing_sent_on })
+          .eq('id', device.id).eq('briefing_sent_on', day));
+        throw error;
+      }
+      return true;
+    }));
+    briefingDelivered += batch.filter(result => result.status === 'fulfilled' && result.value).length;
+    briefingFailures += batch.filter(result => result.status === 'rejected').length;
+  }
+  return { briefingDelivered, briefingFailures };
+}
+
+export async function deliverReminders(service) {
+  // Neither kind of reminder should block the other on failure.
+  const [expiry, briefing] = await Promise.allSettled([deliverExpiries(service), deliverBriefings(service)]);
+  return { ...(expiry.status === 'fulfilled' ? expiry.value : { delivered: 0, failures: 1 }),
+    ...(briefing.status === 'fulfilled' ? briefing.value : { briefingDelivered: 0, briefingFailures: 1 }) };
 }
