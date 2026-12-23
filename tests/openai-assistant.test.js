@@ -21,7 +21,8 @@ test('LifeCase sends a bounded conversation to the OpenAI Responses API and vali
       assert.equal(request.redirect, 'manual');
       const body = JSON.parse(request.body);
       assert.equal(body.store, false);
-      assert.equal(body.model, 'gpt-5-mini');
+      assert.equal(body.model, 'gpt-6.1-terra');
+      assert.equal(body.reasoning.effort, 'low');
       assert.equal(body.text.format.strict, true);
       assert.match(body.instructions, /Letzter bestätigter Termin: 2026-11-30/);
       assert.match(body.instructions, /2026-11-27 um 19:00/);

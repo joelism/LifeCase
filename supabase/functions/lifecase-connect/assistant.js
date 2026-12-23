@@ -44,6 +44,8 @@ const rules = [
   'Wenn im Verlauf ein Entwurf für einen noch nicht gespeicherten Termin steht, übernimm seine Angaben bei einer klaren Korrektur oder Ergänzung zu diesem Termin und ändere nur die genannten Felder. «Um 16», «stattdessen an der ...» oder «ich brauche ein Arztzeugnis» ergänzen einen aktiven Entwurf, wenn der Bezug klar ist. Stelle Rückfragen, falls die Änderung unklar ist. Einen neuen Termin behandelst du unabhängig davon.',
   'Nutze bei «am selben Tag» den letzten bestätigten Termin. Ein explizites Datum hat Vorrang. Übernimm bei einer Antwort auf eine Rückfrage den ursprünglichen Betreff.',
   'Ein Tag wird als YYYY-MM-DD und eine Uhrzeit als HH:MM angegeben. Rechne eine ausdrücklich genannte Dauer in eine Endzeit um. Nur bei einem Ende nach Mitternacht ist endDate gesetzt.',
+  'Verwende heute, morgen und übermorgen konsequent bezogen auf Europe/Zurich. Bei einer E-Mail bezieht sich ein relativer Termin nur dann auf das Empfangsdatum, wenn der Text diese Beziehung eindeutig macht. Ein freier Tag ist kein Termin und erfordert keine erfundene Aufstehzeit.',
+  'Unterscheide Arbeitsbeginn, Arbeitsende, Mittagspause und andere Termine. Übernimm keine Zeit, die einer anderen Person oder einem anderen Ereignis gehört. Enthält die Nachricht mehrere mögliche Termine, widersprüchliche Zeiten oder eine nicht eindeutig auflösbare Korrektur, frage nach den konkreten fehlenden Angaben anstatt zu raten.',
   'Eine einfache Aufgabe darf undatiert sein. Für Fristen und Wiedervorlagen ist ein Datum nötig.',
   'Bei Mittagspausen verwende lunch mit Datum und Dauer in Minuten (Standard 45). Bei der Frage nach Terminen oder Aufgaben an einem bestimmten Tag verwende agenda mit Datum.',
   'Behaupte nie, dass etwas gespeichert, synchronisiert oder geändert wurde. Das prüft die App. Du kannst keine Termine löschen, verschieben oder Nachrichten versenden.',
@@ -89,12 +91,93 @@ const wakeStatement = /\b(?:ausschlafen|aufstehen|aufstehzeit|ohne wecker|aus de
 const refersToNote = /^(?:bitte )?(?:speicher\p{L}*|notier\p{L}*|hinterleg\p{L}*|halt\p{L}*)\s+(?:mir )?(?:das|es)\b/iu;
 const wakeTimeEvidence = /\b(?:(?:um|gegen|bis)\s+\d{1,2}|\d{1,2}(?:[:.]\d{2}|\s*uhr)|halb|viertel|null|eins?|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf)\b/iu;
 
+// Evidence guards are deliberately conservative: recognize numeric clock expressions and explicit spoken forms.
+const relativeDay = text => {
+  const normalized = text.toLowerCase();
+  if (/\b(?:am|dem|freien|freier|ganzen)\s+morgen\b/u.test(normalized) && !/\b(?:heute|übermorgen)\b/u.test(normalized)) return null;
+  const terms = [...normalized.matchAll(/\b(übermorgen|morgen|heute)\b/gu)].map(m=>m[1]);
+  if (new Set(terms).size !== 1 || /\b(?:montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|gestern|übernächste|nächste|letzte)\b/u.test(normalized) ||
+      /\b\d{1,2}\.\s*\d{1,2}\b|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}\.\s*(?:januar|februar|märz|april|mai|juni|juli|august|september|oktober|november|dezember)\b/u.test(normalized)) return null;
+  return { heute:0, morgen:1, übermorgen:2 }[terms[0]];
+};
+function relativeDayMatches(text, day, now) {
+  const offset = relativeDay(text);
+  if (offset === null || !day) return true;
+  const expected = new Date(swissDay(now)+'T12:00:00Z');
+  expected.setUTCDate(expected.getUTCDate()+offset);
+  return expected.toISOString().slice(0,10)===day;
+}
+function explicitTimes(text) {
+  const values = new Set();
+  const add = (h,m='0') => {
+    const hh=Number(h), mm=Number(m);
+    if (hh>=0&&hh<24&&mm>=0&&mm<60) values.add(String(hh).padStart(2,'0')+':'+String(mm).padStart(2,'0'));
+  };
+  const raw = text.toLowerCase();
+  for (const m of raw.matchAll(/(?:\bum\s+|\bvon\s+|\bbis\s+|\bgegen\s+)(\d{1,2})(?::(\d{2}))?(?=\s|[–—-]|$|[,;?!])/gu)) add(m[1],m[2]);
+  for (const m of raw.matchAll(/\b(\d{1,2}):(\d{2})\b/gu)) add(m[1],m[2]);
+  for (const m of raw.matchAll(/\b(\d{1,2})\.(\d{2})\b/gu)) if (Number(m[2])>12 || Number(m[2])===0) add(m[1],m[2]);
+  for (const m of raw.matchAll(/\b(\d{1,2})(?:[.:](\d{2}))?\s*uhr\b/gu)) add(m[1],m[2]);
+  for (const m of raw.matchAll(/(?:\bum\s+|\bvon\s+|\bbis\s+|\bgegen\s+)(\d{1,2})\.(\d{2})(?=\s|$|[,;?!–—-])/gu)) add(m[1],m[2]);
+  for (const m of raw.matchAll(/\b(\d{1,2})(?:[:.](\d{2}))?\s*[–—-]\s*(\d{1,2})(?:[:.](\d{2}))?\s*(?:uhr\b|(?=\s|$|[,;?!]))/gu)) add(m[1],m[2]),add(m[3],m[4]);
+  if (/^\s*\d{1,2}\s*$/u.test(raw)) add(raw.trim());
+  return values;
+}
+function spokenTime(text) {
+  return /\b(?:halb|viertel(?:\s+n[aä]ch)?|(?:um|gegen)\s+(?:null|eins?|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf))\b/iu.test(text);
+}
+function timeIsGrounded(time, text) {
+  if (!time) return true;
+  const values = explicitTimes(text);
+  return values.has(time) || spokenTime(text);
+}
+
+function dateIsGrounded(day, source, request='') {
+  if (!day) return true;
+  const text=(request+'\n'+source.replace(/^Empfangen am \(kein Termindatum\):[^\n]*(?:\n|$)/gmi,'')).toLowerCase();
+  const [yr,mo,dy]=day.split('-').map(Number);
+  const found=[];
+  const add=(y,m,d)=>found.push([y?Number(y):0,Number(m),Number(d)]);
+  for(const m of text.matchAll(/\b(\d{4})-(\d{2})-(\d{2})\b/gu)) add(m[1],m[2],m[3]);
+  for(const m of text.matchAll(/\b(\d{1,2})[./]\s*(\d{1,2})[./](?:\s*(\d{4}))?\b/gu)) add(m[3],m[2],m[1]);
+  const months=['januar','februar','märz','april','mai','juni','juli','august','september','oktober','november','dezember'];
+  for(const m of text.matchAll(/\b(\d{1,2})\.\s*(januar|februar|märz|april|mai|juni|juli|august|september|oktober|november|dezember)(?:\s+(\d{4}))?\b/gu)) add(m[3],months.indexOf(m[2])+1,m[1]);
+  if(found.some(([y,m,d])=>(!y||y===yr)&&m===mo&&d===dy)) return true;
+  // A weekday or relative date can be grounded against the mail's received date; the model must still leave ambiguous choices open.
+  return /\b(?:heute|morgen|übermorgen|montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|nächste(?:n|r)?\s+woche)\b/gu.test(text) ||
+         months[mo-1] && new RegExp('\\b'+dy+'\\.?\\s+'+months[mo-1]+'\\b','u').test(text);
+}
+
+const clearCorrection = /^(?:\s*(?:nein|sorry|korrektur|stattdessen|doch|nicht|ich meinte)[,:\s]+|\s*(?:um|gegen|bis)\b)/iu;
+const clearShift = /^(?:(?:heute|morgen|übermorgen|am\s+\S+)\s+)?(?:ich\s+(?:arbeite|habe\s+(?:dienst|schicht))|(?:arbeite|habe\s+(?:dienst|schicht))\s+ich\b)/iu;
+function workspaceEvidence(cmd, latest, messages, now) {
+  if (['shopping_check','shopping_uncheck','shopping_remove'].includes(cmd.operation) && cmd.pairs.length>1 &&
+      cmd.pairs.some(p=>!includesPhrase(latest,p.key)) && !/\b(?:alle|beide|alles|sämtliche)\b/iu.test(latest)) {
+    return { action:'clarify',reply:'Welche Artikel möchtest du ändern? Ich ändere nur die genannten Artikel.' };
+  }
+  if (cmd.section !== 'Kalender' || !['record_create','record_edit'].includes(cmd.operation)) return cmd;
+  const fields = Object.fromEntries(cmd.pairs.map(p=>[p.key,p.value]));
+  if (fields.date && !relativeDayMatches(latest,fields.date,now)) return {action:'clarify',reply:'Für welchen Kalendertag soll ich das eintragen?'};
+  if (cmd.operation==='record_create' && clearShift.test(latest) && fields.kind!=='Schicht') {
+    return {action:'clarify',reply:'Meinst du eine Arbeitsschicht? Gib mir bitte den Arbeitsbeginn und das Arbeitsende an.'};
+  }
+  if (fields.time && !timeIsGrounded(fields.time,latest) && !(clearCorrection.test(latest) && messages.slice(0,-1).some(m=>m.role==='user' && timeIsGrounded(fields.time,m.content)))) {
+    return {action:'clarify',reply:'Welche Startzeit soll ich verwenden? Ich möchte keine Uhrzeit erfinden.'};
+  }
+  if (fields.endTime && !timeIsGrounded(fields.endTime,latest) && !/\b(?:minuten?|stunden?)\b/iu.test(latest)) return {action:'clarify',reply:'Welche Endzeit soll ich verwenden?'};
+  if (fields.time && fields.endTime && fields.endTime<=fields.time && (!fields.endDate || !fields.date || Date.parse(fields.endDate)-Date.parse(fields.date)!==86400000)) return {action:'clarify',reply:'Geht der Termin oder die Schicht über Mitternacht hinaus?'};
+  if (fields.kind==='Schicht' && cmd.operation==='record_create' && (!fields.date || !fields.time || !fields.endTime)) {
+    return {action:'clarify',reply:'An welchem Tag arbeitest du, von wann bis wann? Ich erfasse die Schicht getrennt von Pausen und Terminen.'};
+  }
+  return cmd;
+}
+
 function sleepIntent(result, now, latest) {
   const { date: day, time } = result;
   const quote = result.sourceQuote.trim();
   const today = swissDay(now);
   const daysAhead = (Date.parse(day) - Date.parse(today)) / 86400000;
-  if (!quote || !latest.includes(quote) || !realDay(day) || daysAhead < 0 || daysAhead > 31 ||
+  if (!quote || !latest.includes(quote) || !realDay(day) || !relativeDayMatches(quote,day,now) || daysAhead < 0 || daysAhead > 31 ||
       (latest.includes('?') && !/\b(?:eintragen|speichern|merken|notieren|vormerken|festhalten)\b/iu.test(latest)) ||
       (time && (!clock.test(time) || (!wakeTimeEvidence.test(quote) && !/^\d{1,2}$/.test(quote)) ||
         (day === today && time <= timeFormat.format(now))))) {
@@ -161,6 +244,9 @@ export function assistantIntent(result, now = new Date(), messages = [], sleepEn
       notes: quote, knowledge: result.knowledge, original } };
   }
   const link = caseQuery ? { caseQuery } : {};
+  if (latest && day && ['appointment','task','agenda','lunch'].includes(action) && !relativeDayMatches(latest,day,now)) return {action:'clarify',reply:'Für welchen Kalendertag soll ich das festhalten?'};
+  if (latest && action==='appointment' && clearShift.test(latest)) return {action:'clarify',reply:'Meinst du eine Arbeitsschicht? Wann beginnt und endet sie?'};
+  if (latest && ['appointment','task'].includes(action) && time && !timeIsGrounded(time,latest) && !(clearCorrection.test(latest) && messages.slice(0,-1).some(m=>m.role==='user' && timeIsGrounded(time,m.content)))) return {action:'clarify',reply:'Welche Uhrzeit soll ich festhalten?'};
   if ((!day && (action !== 'task' || taskKind !== 'Aufgabe' || time)) ||
       (day && (!realDay(day) || (action !== 'agenda' && day < today)))) throw badAnswer();
   if (action === 'agenda') return { action, date: day };
@@ -182,6 +268,7 @@ export function assistantIntent(result, now = new Date(), messages = [], sleepEn
   if ((!time && (!care || endTime || endDate)) || (time && day === today && time < timeFormat.format(now)) ||
       (endTime && (!clock.test(endTime) || (!endDate && endTime <= time))) ||
       (endDate && (!endTime || !realDay(endDate) || Date.parse(endDate) - Date.parse(day) !== 86400000))) throw badAnswer();
+  if (latest && endTime && !timeIsGrounded(endTime,latest) && !/\b(?:minuten?|stunden?)\b/iu.test(latest) && !(clearCorrection.test(latest) && messages.slice(0,-1).some(m=>m.role==='user' && (timeIsGrounded(endTime,m.content)||/\b(?:minuten?|stunden?)\b/iu.test(m.content))))) return {action:'clarify',reply:'Welche Endzeit soll ich festhalten?'};
   const location = result.location.trim().slice(0, 250);
   return { action, ...link, fields: { title, date: day, time, endTime, endDate, location: !care || mentioned(location) ? location : '',
     ...(care ? { appointmentType, appointmentProvider,
@@ -227,8 +314,8 @@ async function modelResponse({ apiKey, input, instructions, outputFormat, transp
     response = await transport('https://api.openai.com/v1/responses', {
       method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(20000),
       headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: 'gpt-5-mini', instructions, input, store: false,
-        reasoning: { effort: 'minimal' }, max_output_tokens: outputFormat.name === 'lifecase_chat' || outputFormat.name === 'lifecase_reading' ? 2200 : 1000, text: { format: outputFormat } }),
+      body: JSON.stringify({ model: 'gpt-6.1-terra', instructions, input, store: false,
+        reasoning: { effort: 'low' }, max_output_tokens: outputFormat.name === 'lifecase_chat' || outputFormat.name === 'lifecase_reading' ? 2200 : 1000, text: { format: outputFormat } }),
     });
   } catch (error) {
     console.warn('LifeCase OpenAI transport:', error?.name || 'Error');
@@ -264,6 +351,15 @@ export async function askAssistant({ apiKey, values, now = new Date(), transport
       }
       for (const key of ['date','endDate']) if (fields[key] && !realDay(fields[key])) fields[key]='';
       for (const key of ['time','endTime']) if (fields[key] && !clock.test(fields[key])) fields[key]='';
+      if (fields.date && !dateIsGrounded(fields.date,source,request)) fields.date='';
+      if (fields.endDate && !dateIsGrounded(fields.endDate,source,request)) fields.endDate='';
+      // Clock values require a concrete source or an explicit user correction. Never substitute the email receipt date.
+      if (fields.time && !timeIsGrounded(fields.time,request+'\n'+source)) fields.time='';
+      if (fields.endTime && !timeIsGrounded(fields.endTime,request+'\n'+source) && !/\b(?:minuten?|stunden?)\b/iu.test(request+'\n'+source)) fields.endTime='';
+      const correctionTimes = explicitTimes(request);
+      if (fields.title && fields.kind==='Termin' && clearCorrection.test(request) && correctionTimes.size===1) fields.time=[...correctionTimes][0];
+      if (!fields.time || (fields.endTime && fields.endTime<=fields.time && !fields.endDate)) {fields.endTime='';fields.endDate='';}
+      if (fields.endDate && (!fields.date || Date.parse(fields.endDate)-Date.parse(fields.date)!==86400000)) {fields.endDate='';fields.endTime='';}
       return { action:'mail_plan', fields };
     }
     if (!result?.text?.trim()) throw badAnswer();
@@ -294,7 +390,7 @@ export async function askAssistant({ apiKey, values, now = new Date(), transport
     if (workspace && result?.operation) {
       const checked = checkedCommand(result);
       if (!checked) throw badAnswer();
-      return checked;
+      return workspaceEvidence(checked,messages.at(-1).content,messages,now);
     }
     return result ? assistantIntent(result, now, messages, sleepEnabled) : { action: 'answer', reply: 'Bei dieser Nachricht kann ich dir nicht helfen.' };
   } catch (error) {
