@@ -122,7 +122,7 @@ export function briefingSnapshot(rows, events, suggestions = 0, now = new Date()
   });
   const overdue = local.overdueCount;
   const openTasks = rows.filter(isOpenTask).length;
-  const reminders = agenda.filter(item => reminderDue(item, day)).length;
+  const reminders = agenda.filter(item => reminderDue(item, day, now)).length;
   const expiring = local.expiringCount;
   const options = {};
   const next = agenda.find(item => item.date >= day && item.date <= through && nextAppointment(item) &&
