@@ -54,6 +54,8 @@ export function makeAssistant(ctx, currentAccounts) {
   let sleepEditingDay = '';
   let agendaDay = '';
   let lastAgendaDate = '';
+  let lastLocalKind = '';
+  let decisionProposalIds = [];
   let agendaEntries = [];
   let showOtherMailQuestions = false;
   let quickMessage = '';
@@ -61,7 +63,7 @@ export function makeAssistant(ctx, currentAccounts) {
   let pendingReminder = null;
   const add = (side, text, record = '', label = 'Eintrag ansehen', modelText = '') => { history = [...history.slice(-11), { side, text, record, label, modelText }]; };
   const workspace = makeWorkspace(ctx,add);
-  function reset() { workspace.reset(); history = []; draft = null; proposal = null; target = ''; busy = false; lastDate = ''; pendingMessage = ''; aiAvailable = null; pendingCase = null; pendingAppointment = null; lastChronicleId = ''; sleepEditingDay = ''; agendaDay = ''; lastAgendaDate = ''; agendaEntries = []; showOtherMailQuestions = false; quickMessage = ''; quickBusy = false; pendingReminder = null; }
+  function reset() { workspace.reset(); history = []; draft = null; proposal = null; target = ''; busy = false; lastDate = ''; pendingMessage = ''; aiAvailable = null; pendingCase = null; pendingAppointment = null; lastChronicleId = ''; sleepEditingDay = ''; agendaDay = ''; lastAgendaDate = ''; lastLocalKind = ''; decisionProposalIds = []; agendaEntries = []; showOtherMailQuestions = false; quickMessage = ''; quickBusy = false; pendingReminder = null; }
 
   function openSleepQuestion() {
     const sleep = ctx.sleepCheckIn();
@@ -667,6 +669,35 @@ export function makeAssistant(ctx, currentAccounts) {
       add('assistant',localTaskOverview(rows,request.day,request.explicitDate).text,'','','LifeCase hat offene Aufgaben und Fristen lokal angezeigt.');
       return;
     }
+    if(request.kind==='decision_appointments') {
+      // Same pending rows and validation as the visible Decision Inbox. This
+      // question requires no provider calendar fetch and no AI request.
+      const ok=await ctx.refreshMailSuggestions(true).catch(()=>false);
+      if(epoch!==ctx.epoch())return;
+      const suggestions=ctx.mailSuggestions();
+      const todayDate=today();
+      const model=buildDecisionInbox({suggestions,today:todayDate});
+      const entries=model.mail;
+      const count=entries.length;
+      const partial=!ok||suggestions.length>=100;
+      const lines=[];
+      if(request.reportedCount!==undefined){
+        if(partial) lines.push('Die Zahl auf der Seite kann ich gerade nicht vollständig abgleichen.');
+        else if(request.reportedCount===count) lines.push('Genau, die '+count+' beziehen sich auf die noch offenen Terminvorschläge, nicht auf deinen heutigen Kalender.');
+        else lines.push('Nach der Aktualisierung sehe ich '+count+' statt '+request.reportedCount+' offene Terminvorschläge.');
+      }
+      lines.push(partial?'Mindestens '+count+' bekannte offene Terminvorschläge (Abruf möglicherweise unvollständig).':
+        count===1?'1 offener Terminvorschlag zur Prüfung:':count+' offene Terminvorschläge zur Prüfung:');
+      for (const [i,entry] of entries.entries()) {
+        const when=[showDate(entry.proposal.date),entry.proposal.time&&entry.proposal.time+' Uhr'].filter(Boolean).join(' · ');
+        lines.push((i+1)+'. '+entry.title+' · '+when+' · '+entry.source+(entry.proposal.date<todayDate?' · Datum bereits vorbei, noch zu prüfen':''));
+      }
+      if(!count&&!partial)lines.push('Es wartet momentan kein Mailtermin auf deine Entscheidung.');
+      if(count)lines.push('Das sind Vorschläge aus E-Mails, keine bestätigten Kalendereinträge. Ich habe nichts übernommen oder geändert.');
+      decisionProposalIds=entries.map(({id,title})=>({id,title}));
+      add('assistant',lines.join('\n'),'','','LifeCase hat die offenen Terminvorschläge lokal aus der Entscheidungsübersicht angezeigt.');
+      return;
+    }
     if(request.kind==='decisions') {
       const day=today();
       // The assistant's decision check is independent of the selected month
@@ -710,6 +741,9 @@ export function makeAssistant(ctx, currentAccounts) {
     const starters = !history.length && !sleep ? '<div class="chat-starters"><span>Zum Einstieg</span><div class="actions">' +
       [['Was steht morgen an?', 'calendar'],['Morgen arbeite ich von ', 'briefcase'],['Aufgabe: ', 'tasks']]
         .map(([text,symbol]) => button(text.trim(), 'chat-starter', text, symbol)).join('') + '</div></div>' : '';
+    const decisionControls = !busy && decisionProposalIds.length ?
+      '<div class="assistant-tools"><div class="actions">' +
+      decisionProposalIds.map(({id,title}, index) => button('Prüfen · '+(index+1)+'. '+title,'assistant-mail-review',id,'mail')).join('') + '</div></div>' : '';
     const controls = !proposal ? '' :
       '<div class="assistant-tools">' +
       (proposal.destinations.length ? '<label class="input-wrap">Blockieren in<select data-lunch-target>' +
@@ -731,7 +765,7 @@ export function makeAssistant(ctx, currentAccounts) {
       '</div></div>' : '';
     const reminderControls = !busy && pendingReminder ? '<div class="assistant-tools"><div class="actions">' +
       button('Erinnerung speichern', 'timed-reminder-confirm', '', 'check', 'primary') + button('Verwerfen', 'timed-reminder-discard') + '</div></div>' : '';
-    return '<p class="hint assistant-running">' + status + '</p>' + (history.length || !sleep ? messages : '') + starters + caseControls + appointmentControls + reminderControls + (!busy ? workspace.buttons() : '') +
+    return '<p class="hint assistant-running">' + status + '</p>' + (history.length || !sleep ? messages : '') + starters + decisionControls + caseControls + appointmentControls + reminderControls + (!busy ? workspace.buttons() : '') +
       (!busy ? controls + sleepBubble(sleep) + mailQuestion() : '<p class="hint assistant-running" role="status">Einen Moment …</p>');
   }
   function open(autoLunch = false, sleepDay = '') {
@@ -841,6 +875,9 @@ export function makeAssistant(ctx, currentAccounts) {
       const text = field.value.trim();
       if (!text) return;
       const question = shownSleep;
+      const previousLocalKind=lastLocalKind;
+      lastLocalKind='';
+      decisionProposalIds=[];
       if (pendingReminder && (isYes(text) || isNo(text))) {
         field.value = ''; pendingMessage = ''; add('user', text);
         if (isNo(text)) { pendingReminder = null; add('assistant', 'Entwurf verworfen.'); draw(); return; }
@@ -876,8 +913,9 @@ export function makeAssistant(ctx, currentAccounts) {
         return run(epoch=>suggestLunch(directLunch,epoch),text);
       }
       pendingReminder = null;
-      const localRequest=localContextRequest(text,new Date(),lastAgendaDate);
+      const localRequest=localContextRequest(text,new Date(),lastAgendaDate,{view:ctx.view(),previous:previousLocalKind});
       if(localRequest) {
+        lastLocalKind=localRequest.kind;
         workspace.clear();
         field.value='';pendingMessage='';
         agendaDay='';agendaEntries=[];showOtherMailQuestions=false;
