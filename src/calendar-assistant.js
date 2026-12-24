@@ -40,6 +40,17 @@ function readDays(text, reference) {
   }), ...relativeDays];
   return [...relativeDays, ...weekdays];
 }
+// Read dates and times for factual calendar questions without rejecting elapsed
+// appointments or implying an instruction to create them.
+export function appointmentQueryFacts(input, reference = new Date()) {
+  const text = String(input ?? '');
+  const durations = readDurations(text);
+  const base = hideSpans(text, durations);
+  const days = readDays(base, reference);
+  const times = readClocks(hideSpans(base, days));
+  return { dates: [...new Set(days.map(item => item.date))],
+    times: [...new Set(times.map(item => item.time))] };
+}
 // The chat model chooses one action. Do not let it choose an offered date on the user's behalf.
 export function appointmentDayQuestion(input, reference = new Date()) {
   const text = String(input ?? '');
