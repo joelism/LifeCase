@@ -1,5 +1,6 @@
 import { checkInDue } from './appointment-care.js';
 import { calendarRecordTitle, legacyChatAppointment } from './calendar-assistant.js';
+import { uniqueSwissInstant } from './calendar-conflicts.js';
 import { icon } from './icons.js';
 import { button, empty, esc, options, tag } from './ui.js';
 import { dateOf, filesFor, isActive, linksOf, MAX_FILE, nameOf, sectionOf, sections, showDate, showTimestamp, today, value } from './model.js';
@@ -70,6 +71,15 @@ function readFields(form, info, row) {
   if (info === sections.Kalender && !fields.date && (fields.time || fields.endTime || fields.endDate || fields.reminderDays)) {
     throw userError('Uhrzeit, Enddatum und Erinnerung benötigen ein Datum.');
   }
+  if (info === sections.Kalender && row?.fields?.timedReminderRequested === true) {
+    // Editing a normal task cannot silently turn it into a timed notification.
+    // Existing explicit reminders can be cancelled independently of the task.
+    if (values.get('keepTimedReminder') !== 'on' || fields.kind !== 'Aufgabe') delete fields.timedReminderRequested;
+    else if (fields.date !== value(row, 'date') || fields.time !== value(row, 'time')) {
+      const instant = uniqueSwissInstant(fields.date, fields.time);
+      if (instant == null || instant <= Date.now()) throw userError('Wähle eine eindeutige zukünftige Uhrzeit oder deaktiviere die zeitgesteuerte Erinnerung.');
+    }
+  }
   if (fields.validFrom && fields.validUntil < fields.validFrom) throw userError('«Gültig bis» muss auf oder nach «Gültig ab» liegen.');
   if (fields.date && fields.endDate && fields.endDate < fields.date) throw userError('Das Ende muss auf oder nach dem Beginn liegen.');
   if (fields.endTime && (!fields.time || ((!fields.endDate || fields.endDate === fields.date) && fields.endTime <= fields.time))) throw userError('Gib eine Uhrzeit und eine spätere Endzeit an.');
@@ -99,6 +109,8 @@ export function editRecord(section, row, ctx, initial = {}) {
   const seeds = { date: ['Chronik','Kalender','Gespräche'].includes(section) ? todayDefault : '', validFrom: todayDefault, ...initial };
   const form = openDialog(row ? info.noun + ' bearbeiten' : info.create, '<div class="form-grid">' + info.fields.map(field => input(field,
     row ? initial[field.key] ?? proposed[field.key] ?? (value(row, field.key) || field.initial || '') : seeds[field.key] ?? field.initial ?? '', ctx.rows(), row)).join('') +
+    (section === 'Kalender' && row?.fields?.timedReminderRequested === true ?
+      '<label class="check wide"><input type="checkbox" name="keepTimedReminder" checked> Zeitgesteuerte Erinnerung für diesen Eintrag beibehalten (Push nur auf freigegebenen Geräten)</label>' : '') +
     '<label class="input-wrap wide">Originaldateien<input type="file" name="originals" multiple><span class="hint">Bis zu 25 MB pro Datei.</span></label>' +
     errorBox + '</div>', button('Abbrechen', 'close') + '<button type="submit" class="button primary">' + icon('check', 18) + 'Speichern</button>', true).querySelector('form');
   if (section === 'Kalender') {
@@ -204,8 +216,10 @@ export function openRecord(id, ctx) {
   const chatOriginal = section === 'Chronik' && value(row, 'chatOriginal');
   const originalMessage = chatOriginal ? '<details class="record-extra"><summary>Eigene Chat-Nachricht</summary><p class="mail-content">' +
     esc(chatOriginal) + '</p></details>' : '';
+  const timedReminder = section === 'Kalender' && row.fields.timedReminderRequested === true ?
+    '<p class="hint">Zeitgesteuerte Erinnerung vorgemerkt. Push ist nur bei passender Gerätefreigabe möglich.</p>' : '';
   const output = '<div class="actions">' + tag(section) + (arch ? tag('Archiviert', 'amber') : '') +
-    '<small>Aktualisiert am ' + esc(showTimestamp(row.updated_at || row.created_at)) + '</small></div><dl class="detail">' + fields + care + old + '</dl>' + checkIn +
+    '<small>Aktualisiert am ' + esc(showTimestamp(row.updated_at || row.created_at)) + '</small></div><dl class="detail">' + fields + care + old + '</dl>' + timedReminder + checkIn +
     (linked.length ? '<section><h3 class="subheading">Zugehörige Einträge</h3>' + chips(linked.map(item => item.id), rows) + '</section>' : '') +
     attachments + original + originalMessage + tools + errorBox;
   openDialog(calendarRecordTitle(row), output, button(arch ? 'Wiederherstellen' : 'Archivieren', 'archive-record', id, 'archive') + edit);
