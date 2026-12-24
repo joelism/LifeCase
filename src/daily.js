@@ -10,6 +10,7 @@ import { isActive, MAX_FILE, nameOf, sectionOf, sha256, shiftDate, showDate, tod
 import { button, esc, options } from './ui.js';
 import { detectAppointments } from '../supabase/functions/lifecase-connect/appointment-intake.js';
 import { documentDeadlines, scanDossiers, scanPlanMode, scanShifts } from './scan-intake.js';
+import { isDeadlineOnlyLine } from './deadline-drafts.js';
 import { lunchLabel, shiftWorkdays } from './workday.js';
 
 const initial = () => ({ listId: '', showDone: false, rules: null, runs: [], suggestions: [], error: '', loading: false, checking: false });
@@ -218,9 +219,12 @@ export function makeDaily(ctx, getAccounts) {
         return;
       }
       const deadlines = documentDeadlines(result.text, base);
-      const lineSet = new Set(deadlines.map(d=>d.evidence));
       const candidates = [...deadlines, ...detectAppointments({ body:result.text, mode:'scan', reference:base })
-        .filter(item => !item.evidence.split(' · ').some(line => lineSet.has(line.slice(0,400))))].slice(0,16);
+        .filter(item => {
+          const line = item.evidence.split(' · ')[0];
+          return !isDeadlineOnlyLine(line) && !deadlines.some(row => row.evidence === line.slice(0,400) &&
+            row.date && row.date === item.date && !item.time);
+        })].slice(0,16);
       await showScanReview({ plan:false, file, reference, candidates, warned, epoch, result,
         dossier:scanDossiers(ctx.rows(), result.text, file?.name) });
     });
@@ -233,13 +237,16 @@ export function makeDaily(ctx, getAccounts) {
       '<select name="caseId" required>' + options([['','Bitte auswählen'],['none','Ohne Dossier ablegen'],
         ...[...details.pool].sort((a,b) => Number(details.matches.includes(b))-Number(details.matches.includes(a)))
           .map(row=>[row.id,nameOf(row)])], details.suggested) + '</select></label>' : '';
+    const contextHint = details?.suggested && details.reason ? '<p class="hint">' + esc(details.reason + ' Prüfe die Auswahl vor dem Speichern.') + '</p>' :
+      details?.ambiguous ? '<p class="hint">Mehrere Dossiers kommen infrage. Wähle das passende selbst.</p>' :
+      details?.closedOnly ? '<p class="hint">Das passende Dossier ist abgeschlossen. Wähle bewusst, ob du es weiter verwendest.</p>' : '';
     const who = scan.needsIdentity ? '<div class="form-grid">' + input('scanEmployee','Dein Name im Arbeitsplan',scan.employee || ctx.name(),
       'maxlength="80"') + button('Meine Zeile suchen','scan-find-employee','','search') + '</div>' : '';
     const body = (scan.warned ? '<p class="banner">' + esc(scan.warned) + '</p>' : '') +
       '<p>' + (scan.candidates.length ? 'Prüfe die erkannten Angaben und entferne Einträge, die du nicht übernehmen möchtest.' :
         'Es wurden keine eindeutigen Angaben erkannt. Du kannst einen Eintrag ergänzen oder das Foto als Dokument ablegen.') + '</p>' +
       input('location', scan.plan ? 'Filiale / Ort' : 'Ort', scan.candidates.find(row => row.location)?.location ?? '', 'maxlength="120"') +
-      folder + who + '<div id="scan-rows"></div>' + (scan.plan ? '<div id="scan-breaks" aria-live="polite"></div>' : '') +
+      folder + contextHint + who + '<div id="scan-rows"></div>' + (scan.plan ? '<div id="scan-breaks" aria-live="polite"></div>' : '') +
       '<div class="actions">' + button(scan.plan ? 'Schicht hinzufügen' : 'Termin hinzufügen', 'scan-add-line', '', 'plus') +
       (scan.plan ? '' : button('Frist hinzufügen','scan-add-deadline','','plus')) + '</div>' +
       (scan.file ? '<label class="check"><input type="checkbox" name="keepOriginal" checked> Foto im privaten Dokumentenspeicher ablegen</label>' : '') + failureBox;
