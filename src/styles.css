@@ -1068,7 +1068,7 @@ dialog:has(.assistant-thread) .dialog-head{padding-bottom:10px}
 .home-head{display:block;margin:0 0 20px;padding:22px 24px 24px;border-radius:26px;background:var(--hero);color:#fff}
 .home-head p{color:var(--hero-muted);font-size:16px;margin:0}
 .home-head .home-eyebrow{font-size:15px;font-weight:550}
-.home-head h1{min-height:0;margin:4px 0 6px;font-size:clamp(30px,9vw,40px);line-height:1.08;font-weight:700;letter-spacing:-.035em;overflow-wrap:anywhere;-webkit-hyphens:auto;hyphens:auto;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.home-head h1{min-height:0;margin:4px 0 2px;font-size:clamp(30px,9vw,40px);line-height:1.08;font-weight:700;letter-spacing:-.035em;overflow-wrap:anywhere;-webkit-hyphens:auto;hyphens:auto;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;padding-bottom:.12em}
 .home-actions{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:20px -8px 0}
 .home-actions button{position:relative;display:grid;justify-items:center;gap:7px;padding:0;border:0;background:none;color:#fff;font-size:13px;font-weight:550}
 .home-actions span:first-child{display:grid;place-items:center;width:54px;height:54px;border-radius:50%;background:var(--hero-soft)}
