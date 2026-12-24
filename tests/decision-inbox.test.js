@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildDecisionInbox, exactMailEvent, possibleDecisionConflict } from '../src/decision-inbox-model.js';
+import { buildDecisionInbox, exactMailEvent, possibleDecisionConflict, mailAppointmentIntent } from '../src/decision-inbox-model.js';
 
 const date = '2027-01-13';
 const shift = { id: 'shift', section: 'Kalender', fields: {kind:'Schicht',title:'Eigene Schicht',date,time:'13:00',endTime:'17:00'} };
@@ -43,4 +43,65 @@ test('clock conflicts use intervals, including overnight, but not touching endpo
   assert.ok(possibleDecisionConflict(opening,{date:'2027-01-14',time:'03:00'}));
   assert.equal(possibleDecisionConflict(opening,{date:'2027-01-14',time:'04:00'}),false);
   assert.equal(possibleDecisionConflict(opening,{date:'2027-01-14',time:''}),false);
+});
+
+
+test('Joel example: existing doctor appointment at 16:00 and new mail at 17:00 are shown as a possible change, with evidence and no mutation',()=>{
+  const doctor={id:'doctor',section:'Kalender',revision:4,fields:{kind:'Termin',title:'Arzttermin',date,time:'16:00',location:'Praxis Nord',caseIds:['case'],personIds:['doctor-person']}};
+  const mail={id:'doctor-mail',provider:'microsoft',details:{title:'Terminbestätigung: Arzttermin am 13.01.2027 um 17:00 Uhr',date,time:'17:00',location:'Praxis Nord',evidence:'Ihr Termin findet um 17:00 Uhr statt.'}};
+  const prior=structuredClone(doctor);
+  const [result]=buildDecisionInbox({rows:[doctor],suggestions:[mail]}).mail;
+  assert.equal(result.changed,true);
+  assert.equal(result.matches.length,1);
+  assert.equal(result.matches[0].time,'16:00');
+  assert.equal(result.proposal.time,'17:00');
+  assert.equal(result.source,'Outlook');
+  assert.equal(result.details.evidence,mail.details.evidence);
+  assert.deepEqual(doctor,prior);
+});
+
+test('similar appointments on the same day stay distinct; an explicitly different doctor is not silently matched',()=>{
+  const row=(id,title,location,time='16:00')=>({id,section:'Kalender',fields:{kind:'Termin',title,date,time,location}});
+  const rows=[row('north','Arzttermin','Praxis Nord'),row('south','Arztbesuch','Praxis Süd','13:00'),row('muster','Arzttermin Dr. Muster','Praxis Nord')];
+  const [same]=buildDecisionInbox({rows,suggestions:[{id:'m',details:{title:'Arzttermin',date,time:'17:00',location:'Praxis Nord'}}]}).mail;
+  assert.deepEqual(same.matches.map(x=>x.row.id).sort(),['north','south']);
+  assert.equal(same.matches.find(x=>x.row.id==='south').matchReason,'Ähnlicher Titel, anderer Ort');
+  assert.ok(same.matches.every(x=>!x.linked));
+  const [other]=buildDecisionInbox({rows,suggestions:[{id:'m2',details:{title:'Arzttermin Dr. Beispiel',date,time:'17:00',location:'Praxis Süd'}}]}).mail;
+  assert.deepEqual(other.matches,[]);
+});
+
+test('reschedule evidence can show a changed date; plain repeated appointment stays independent',()=>{
+  const row={...original,fields:{...original.fields,date:'2027-01-12'}};
+  const change={...proposal,details:{...proposal.details,title:'Standortgespräch',reason:'Absage oder Verschiebung',evidence:'Ihr Termin wurde auf den 13.01. verschoben.'}};
+  const [result]=buildDecisionInbox({rows:[row],suggestions:[change]}).mail;
+  assert.equal(result.intent,'reschedule');assert.equal(result.matches[0].date,'2027-01-12');assert.equal(result.changed,true);
+  const [recurring]=buildDecisionInbox({rows:[row],suggestions:[{...change,details:{...change.details,reason:'',evidence:'Ihr Termin ist am 13.01.'}}]}).mail;
+  assert.equal(recurring.matches.length,0);
+  assert.equal(mailAppointmentIntent({reason:'Absage oder Verschiebung',evidence:'Bitte melden.'}),'ambiguous');
+  assert.equal(mailAppointmentIntent({reason:'Absage oder Verschiebung',evidence:'Der Termin wurde abgesagt.'}),'cancel');
+  assert.equal(mailAppointmentIntent({reason:'Absage oder Verschiebung',evidence:'Der Termin wurde verschoben.'}),'reschedule');
+});
+
+test('an idempotent source link remains recognizable even after an edited title or day',()=>{
+  const row={...original,fields:{...original.fields,title:'Eigenes Etikett',date:'2027-01-02',time:'16:00',intakeKey:'mail-key'}};
+  const [result]=buildDecisionInbox({rows:[row],suggestions:[{...proposal,intake_key:'mail-key',details:{...proposal.details,title:'Neuer Name'}}]}).mail;
+  assert.equal(result.matches[0].linked,true);assert.equal(result.matches[0].matchReason,'Gleiche Mailquelle');
+  assert.equal(result.changed,true);
+});
+
+test('server hint is a candidate only if active in the current calendar and is not an overlap-only hint',()=>{
+  const row={...original,fields:{...original.fields,title:'Manuell anderer Name'}};
+  const [result]=buildDecisionInbox({rows:[row],suggestions:[{...proposal,details:{...proposal.details,conflicts:[{id:'original',reason:'Mögliche Terminänderung'},{id:'missing',reason:'Mögliche Terminänderung'}]}}]}).mail;
+  assert.equal(result.matches.length,1);assert.equal(result.matches[0].linked,false);
+  const [overlap]=buildDecisionInbox({rows:[row],suggestions:[{...proposal,details:{...proposal.details,conflicts:[{id:'original',reason:'Mögliche Überschneidung'}]}}]}).mail;
+  assert.equal(overlap.matches.length,0);
+});
+
+test('Swiss local clock comparisons stay stable on the daylight saving change date',()=>{
+  const dst='2027-03-28';
+  const row={...original,fields:{...original.fields,title:'Arzttermin',date:dst,time:'16:00'}};
+  const [result]=buildDecisionInbox({rows:[row],suggestions:[{...proposal,details:{...proposal.details,title:'Arzttermin',date:dst,time:'17:00'}}]}).mail;
+  assert.equal(result.matches[0].date,dst);assert.equal(result.matches[0].time,'16:00');
+  assert.equal(result.proposal.time,'17:00');assert.equal(result.changed,true);
 });
