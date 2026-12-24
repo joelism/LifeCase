@@ -182,3 +182,19 @@ test('external preparation offers current source occurrence only; never guesses 
   assert.deepEqual(scoped.map(x=>x.external.id),['external-linked']);
   assert.deepEqual(scoped[0].documents,[doc]);
 });
+
+test('decision inbox questions use the visible pending suggestions, including a typo and follow-up count, not today or model intent',()=>{
+  const ctx={view:'Entscheidungen'};
+  for(const q of ['welche termine hast du orfen?', 'Welche Termine sind noch offen?', 'Welche Termine?', 'Wie viele Terminvorschläge habe ich?', 'Zeig mir die offenen Termine']) {
+    assert.deepEqual(localContextRequest(q,now,'',ctx),{kind:'decision_appointments'},q);
+  }
+  assert.deepEqual(localContextRequest('es steht 6',now,'',ctx),{kind:'decision_appointments',reportedCount:6});
+  assert.deepEqual(localContextRequest('da stehen sechs',now,'',{view:'Übersicht',previous:'decision_appointments'}),{kind:'decision_appointments',reportedCount:6});
+  assert.deepEqual(localContextRequest('es steht 0',now,'',ctx),{kind:'decision_appointments',reportedCount:0});
+  assert.equal(localContextRequest('es steht 6 Uhr',now,'',ctx),null);
+  assert.equal(localContextRequest('es steht 6',now,'',{view:'Übersicht'}),null);
+  assert.deepEqual(localContextRequest('Welche Termine habe ich morgen?',now,'',ctx),{kind:'agenda',day});
+  assert.deepEqual(localContextRequest('Wann ist mein nächster Termin?',now,'',ctx),{kind:'agenda',day:'2026-12-24',mode:'next'});
+  assert.equal(localContextRequest('Verschiebe meinen Termin auf 6 Uhr',now,'',ctx),null);
+  assert.equal(localContextRequest('Welche Entscheidungen sind offen?',now,'',ctx).kind,'decisions');
+});
