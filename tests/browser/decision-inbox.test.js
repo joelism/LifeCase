@@ -69,6 +69,19 @@ async function fixture(t, external=false) {
       }
       return json(route,active?[mail]:[]);
     }
+    if (url.pathname.endsWith('/rpc/lifecase_decide_appointment')) {
+      const data=request.postDataJSON();
+      assert.equal(data.p_suggestion,mail.id);assert.equal(data.p_decision,'update');
+      assert.equal(data.p_target,target.id);assert.equal(data.p_revision,target.revision);
+      assert.equal(data.p_title,null);assert.ok(active);
+      active=false;
+      const row=rows.find(r=>r.id===data.p_target);assert.ok(row);
+      row.fields={...row.fields,date:data.p_date,time:data.p_time,endTime:data.p_end_time,
+        notes:row.fields.notes+'\n'+mail.details.evidence};
+      row.revision++;
+      writes.push({method:'RPC',id:row.id,fields:row.fields});
+      return json(route,{status:'accepted',record:row});
+    }
     if (url.pathname.endsWith('/lifecase-connect')) {
       const {action}=request.postDataJSON();
       if (action==='status') return json(route,{accounts:external?{microsoft:{connected:true,available:true,email:mailbox,accountRef:'only-test'}}:{},callback:''});
@@ -102,9 +115,9 @@ test('decision inbox keeps original appointment and shift visible; explicit save
   assert.equal(await dialog.locator('[name=targetId]').inputValue(),'');
   assert.equal(writes.length,0);
   await dialog.locator('[name=targetId]').selectOption(target.id);
-  await dialog.getByRole('button',{name:'Bestehenden Termin bestätigen oder ändern'}).click();
-  await page.getByText('Bestehender Termin aktualisiert.').waitFor();
-  assert.deepEqual(writes.map(x=>x.method),['PATCH','PATCH']);
+  await dialog.getByRole('button',{name:'Ausgewählte Entscheidung bestätigen'}).click();
+  await page.getByText(/Bestehender Termin abgeglichen/).waitFor();
+  assert.deepEqual(writes.map(x=>x.method),['RPC']);
   assert.equal(writes[0].id,target.id);
   assert.equal(writes[0].fields.time,'15:00');
   assert.match(writes[0].fields.notes,/Private Notiz/);
