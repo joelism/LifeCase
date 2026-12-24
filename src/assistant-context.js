@@ -36,13 +36,34 @@ export function isReadOnlyQuestion(input) {
 const personalDomains = /\b(?:kalender|(?:arzt|zahnarzt|therapie|kontroll)?termin\p{L}*|arztbesuch|dossier\p{L}*|fall|aufgabe\p{L}*|frist\p{L}*|mail\p{L}*|dokument\p{L}*|schicht\p{L}*|erinnerung\p{L}*|arztzeugnis\p{L}*|rezept\p{L}*)\b/iu;
 // Common personal-account questions use existing local records. A query about
 // instructions, external facts or an explicitly requested change stays in normal chat.
-export function localContextRequest(input, now = new Date(), lastDay = '') {
+export function localContextRequest(input, now = new Date(), lastDay = '', context = {}) {
   const text=String(input ?? '').trim();
+  // A numeric correction on the decision screen refers to its visible count,
+  // not a clock time or a new calendar entry. Treat it as a fresh read.
+  const decisionScreen = ['Entscheidungen','Terminprüfung'].includes(context.view);
+  const countCorrection = /^(?:aber\s+|nein[, ]+)?(?:es\s+(?:steht|stehen|sind|hat)|da\s+(?:steht|stehen|sind)|ich\s+sehe|ich\s+habe|es\s+zeigt)\s+(\d{1,3}|eins|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn)(?:\s+(?:offene\s+)?(?:termin\p{L}*|mailvorschl\p{L}*|vorschl\p{L}*))?[.!? ]*$/iu.exec(text);
+  if (countCorrection && (context.previous === 'decision_appointments' || decisionScreen)) {
+    const numbers=['','eins','zwei','drei','vier','fünf','sechs','sieben','acht','neun','zehn'];
+    const count=/^\d+$/.test(countCorrection[1]) ? Number(countCorrection[1]) : numbers.indexOf(countCorrection[1].toLowerCase());
+    return {kind:'decision_appointments',reportedCount:count};
+  }
   if (!isReadOnlyQuestion(text) || /\b(?:wie (?:kann|erstelle|erfasse|funktioniert|speichere)|was bedeutet|warum ist eine|was ist ein)\b/iu.test(text)) return null;
   const askDay=appointmentDayQuestion(text,now);
   const queryFacts=appointmentQueryFacts(text,now);
   const parsedDay=queryFacts.dates.length===1?queryFacts.dates[0]:'';
   const explicitTime=queryFacts.times.length===1?queryFacts.times[0]:'';
+  // A page-local question about open appointments is about pending decisions.
+  // Keep explicit calendar dates and next-appointment questions on the agenda;
+  // spelling variation in "offen" must not turn it into today's calendar.
+  const appointmentWord=/\b(?:termin\p{L}*|mailtermin\p{L}*)\b/iu.test(text);
+  const proposalWord=/\b(?:terminvorschl\p{L}*|mailtermin\p{L}*|mailvorschl\p{L}*|(?:vorgeschlagene|unbestätigte|unbestaetigte)\s+termine)\b/iu.test(text);
+  const pendingWord=/\b(?:offen\p{L}*|orfen\p{L}*|ausstehend\p{L}*|unbestätigt\p{L}*|unbestaetigt\p{L}*|zu prüfen|noch nicht übernommen)\b/iu.test(text);
+  const plainPageQuestion=decisionScreen&&appointmentWord&&/^(?:bitte\s+)?(?:welche|wie viele|wieviele|zeig\p{L}*\s+mir|liste)\b/iu.test(text)&&
+    !parsedDay&&!explicitTime&&!/\b(?:nächste\p{L}*|nachste\p{L}*|kommende\p{L}*|bestätigte\p{L}*|kalender|vorbereit\p{L}*)\b/iu.test(text);
+  if (!/\b(?:dossier|fall|vorbereit\p{L}*|mitbring\p{L}*)\b/iu.test(text) && ((proposalWord && !/\b(?:änderung\p{L}*|widerspr\p{L}*|konflikt\p{L}*)\b/iu.test(text)) ||
+      (appointmentWord&&pendingWord&&!parsedDay&&!explicitTime&&!/\b(?:kalender|bestätigt\p{L}*)\b/iu.test(text)) || plainPageQuestion))
+    return {kind:'decision_appointments'};
+
   const date=dateValid(parsedDay)?parsedDay:today(now);
   const followup = /^(?:und\s+)?(?:danach|davor|zuerst|als nächstes|noch|was noch|wann genau|morgen|heute)(?:\s|[?!.,]|$)/iu.test(text) ||
     /\b(?:den tag|tagesplan)\b.*\b(?:nochmals|noch einmal|erneut)\b/iu.test(text);
