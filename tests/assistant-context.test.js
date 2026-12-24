@@ -160,3 +160,25 @@ test('preparation candidates stay in the selected dossier, never save and distin
   const named=localPreparationCandidates(rows,localContextRequest('Was muss ich für das Standortgespräch vorbereiten?',ref),ref);
   assert.deepEqual(named.map(item=>item.row.id),['s']);
 });
+
+test('factual dossier document questions use evidence instead of a generic overview or malformed case title',()=>{
+  for(const q of ['Was muss ich im Dossier Ausbildung einreichen?','Welche Unterlagen fehlen mir noch im Dossier Ausbildung?','Was steht im Dossier Ausbildung in der Vereinbarung?','Was wurde im Dossier Ausbildung besprochen?']){
+    assert.deepEqual(localContextRequest(q,now),{kind:'case_document',query:'Ausbildung',question:q});
+  }
+  assert.equal(localContextRequest('Welche Aufgaben sind im Dossier Ausbildung noch offen?',now).kind,'case');
+});
+
+test('external preparation offers current source occurrence only; never guesses a case by event title',()=>{
+  const dossier=row('case',{title:'Ausbildung'},'Fälle');
+  const linked=row('prep',{title:'Vorbereitung',caseIds:['case'],subjectKey:'external|microsoft|external-linked|2026-12-25'},'Vorbereitung');
+  const doc=row('doc',{title:'Dokument',caseIds:['case']},'Beweismittel');
+  const event={provider:'microsoft',id:'external',title:'Outlook Gespräch',date:day,originalDate:day,time:'16:00',originalTime:'16:00',endTime:'16:30',endDate:day,busy:true};
+  const same={...event,id:'external-linked',title:'Dossier Ausbildung Gespräch'};
+  const entries=[event,same,{...same,date:'2026-12-26',time:''},{...event,id:'free',busy:false},{...event,id:'pause',lifeCasePause:true}];
+  const all=localPreparationCandidates([dossier,linked,doc],{text:'Vorbereiten'},now,null,entries);
+  assert.deepEqual(all.map(x=>x.external.id),['external','external-linked']);
+  assert.deepEqual(all[0].documents,[]);
+  const scoped=localPreparationCandidates([dossier,linked,doc],{text:'Vorbereiten'},now,dossier,entries);
+  assert.deepEqual(scoped.map(x=>x.external.id),['external-linked']);
+  assert.deepEqual(scoped[0].documents,[doc]);
+});
