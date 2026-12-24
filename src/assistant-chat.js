@@ -690,7 +690,7 @@ export function makeAssistant(ctx, currentAccounts) {
         count===1?'1 offener Terminvorschlag zur Prüfung:':count+' offene Terminvorschläge zur Prüfung:');
       for (const [i,entry] of entries.entries()) {
         const when=[showDate(entry.proposal.date),entry.proposal.time&&entry.proposal.time+' Uhr'].filter(Boolean).join(' · ');
-        lines.push((i+1)+'. '+entry.title+' · '+when+' · '+entry.source+(entry.proposal.date<todayDate?' · Datum bereits vorbei, noch zu prüfen':''));
+        lines.push((i+1)+'. '+entry.title+' · '+when+' · '+entry.source);
       }
       if(!count&&!partial)lines.push('Es wartet momentan kein Mailtermin auf deine Entscheidung.');
       if(count)lines.push('Das sind Vorschläge aus E-Mails, keine bestätigten Kalendereinträge. Ich habe nichts übernommen oder geändert.');
@@ -741,9 +741,11 @@ export function makeAssistant(ctx, currentAccounts) {
     const starters = !history.length && !sleep ? '<div class="chat-starters"><span>Zum Einstieg</span><div class="actions">' +
       [['Was steht morgen an?', 'calendar'],['Morgen arbeite ich von ', 'briefcase'],['Aufgabe: ', 'tasks']]
         .map(([text,symbol]) => button(text.trim(), 'chat-starter', text, symbol)).join('') + '</div></div>' : '';
-    const decisionControls = !busy && decisionProposalIds.length ?
+    const openDecisionIds=new Set(ctx.mailSuggestions().map(item=>item.id));
+    const currentDecisionProposals=decisionProposalIds.filter(item=>openDecisionIds.has(item.id));
+    const decisionControls = !busy && currentDecisionProposals.length ?
       '<div class="assistant-tools"><div class="actions">' +
-      decisionProposalIds.map(({id,title}, index) => button('Prüfen · '+(index+1)+'. '+title,'assistant-mail-review',id,'mail')).join('') + '</div></div>' : '';
+      currentDecisionProposals.map(({id,title}, index) => button('Prüfen · '+(index+1)+'. '+title,'assistant-mail-review',id,'mail')).join('') + '</div></div>' : '';
     const controls = !proposal ? '' :
       '<div class="assistant-tools">' +
       (proposal.destinations.length ? '<label class="input-wrap">Blockieren in<select data-lunch-target>' +

@@ -1,13 +1,16 @@
 import { db, get, userError } from './backend.js';
+import { today } from './model.js';
+import { activeMailSuggestions } from './decision-inbox-model.js';
 
 export async function dailyData() {
+  const day=today();
   const [rules, runs, suggestions] = await Promise.all([
     db.from('lifecase_mail_rules').select('enabled,automatic').maybeSingle(),
     db.from('lifecase_mail_runs').select('provider,checked_at,status,checked,saved,suggested').order('provider'),
     db.from('lifecase_appointment_suggestions').select('id,provider,intake_key,details,created_at')
-      .eq('status', 'pending').order('created_at', { ascending: false }).limit(100),
+      .eq('status', 'pending').gte('details->>date',day).order('created_at', { ascending: false }).limit(100),
   ]);
-  return { rules: get(rules) ?? { enabled: false, automatic: true }, runs: get(runs), suggestions: get(suggestions) };
+  return { rules: get(rules) ?? { enabled: false, automatic: true }, runs: get(runs), suggestions: activeMailSuggestions(get(suggestions),today()) };
 }
 export async function setDailyRules(rules) {
   const result = get(await db.from('lifecase_mail_rules').upsert({ enabled: rules.enabled, automatic: rules.automatic })

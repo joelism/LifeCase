@@ -1,7 +1,7 @@
 import { displayedAgenda, providers } from './connected-model.js';
 import { calendarRecordTitle } from './calendar-assistant.js';
 import { calendarOverlap } from './calendar-conflicts.js';
-import { isActive, nameOf, sectionOf } from './model.js';
+import { isActive, nameOf, sectionOf, today as swissToday } from './model.js';
 
 const isClock = x => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(x ?? '');
 const isDate = x => /^\d{4}-\d{2}-\d{2}$/.test(x ?? '') && Number.isFinite(Date.parse(x)) && new Date(x).toISOString().slice(0,10) === x;
@@ -67,11 +67,19 @@ export function exactMailEvent(a,b) {
   return a.date === b.date && isClock(a.time) && a.time === b.time;
 }
 
+// A proposal is open only while its appointment date is today or in the
+// future (Swiss local day). Do not delete it or touch the actual calendar.
+// Keep today's proposals even if their clock time was not reliably captured.
+export function activeMailSuggestions(suggestions = [], day = swissToday()) {
+  return suggestions.filter(item=>item?.id && item.details?.title && isDate(item.details.date) &&
+    (!day || item.details.date >= day));
+}
+
 export function buildDecisionInbox({ rows = [], external = [], suggestions = [], today } = {}) {
   const agenda = [...new Map(displayedAgenda(rows, external).filter(e => e.state === 'Offen' &&
     blockingKinds.has(e.kind) && isDate(e.date)).map(e => [eventId(e),eventData(e)])).values()]
     .sort((a,b)=>(a.date + (a.time || '00:00')).localeCompare(b.date + (b.time || '00:00')));
-  const mail = suggestions.filter(item => item?.id && item.details?.title && isDate(item.details.date)).map(item => {
+  const mail = activeMailSuggestions(suggestions,today || '').map(item => {
     const d = item.details;
     const proposal = {date:d.date,time:d.time,endTime:d.endTime,endDate:d.endDate};
     const matches = agenda.map(event => mailEventMatch(event,item)).filter(Boolean)

@@ -7,6 +7,7 @@ const origin='https://joelism.github.io';
 const appUrl=origin+'/LifeCase/';
 const mailbox='example@example.org';
 const user={id:'10000000-0000-4000-8000-000000000001',email:mailbox,role:'authenticated',user_metadata:{},app_metadata:{}};
+const pastDay = new Date(Date.now()-86400000).toLocaleDateString('sv-SE',{timeZone:'Europe/Zurich'});
 const day = new Date(Date.now()+86400000).toLocaleDateString('sv-SE',{timeZone:'Europe/Zurich'});
 const person='20000000-0000-4000-8000-000000000002';
 function record(suffix, fields, section='Kalender') {
@@ -25,9 +26,9 @@ async function fixture(t, external=false, options={}) {
   const mail={id:'40000000-0000-4000-8000-000000000001',provider:'microsoft',intake_key:'test',
     details:{title:'AW: Standortgespräch',date:day,time:'15:00',reason:'Startzeit bitte prüfen',evidence:'Neu beginnen wir um 15.00 Uhr.'}};
   let active=true;
-  const more=options.six?Array.from({length:5},(_,i)=>({id:'41000000-0000-4000-8000-'+String(i+1).padStart(12,'0'),
+  const more=(options.six||options.pastFour)?Array.from({length:options.pastFour?4:5},(_,i)=>({id:'41000000-0000-4000-8000-'+String(i+1).padStart(12,'0'),
     provider:'microsoft',intake_key:'demo-'+i,details:{title:'Synthetischer Vorschlag '+(i+1),
-    date:i===0?'2026-12-01':day,time:'10:00',evidence:'Ein neuer Terminvorschlag.'}})):[];
+    date:options.pastFour||i===0?pastDay:day,time:'10:00',evidence:'Ein neuer Terminvorschlag.'}})):[];
   const writes=[],assistantCalls=[];
   const json=(route,obj,status=200)=>route.fulfill({status,headers:{'Content-Type':'application/json; charset=utf-8','Access-Control-Allow-Origin':origin,'Access-Control-Allow-Headers':'*'},body:JSON.stringify(obj)});
   const payload=Buffer.from(JSON.stringify({sub:user.id,aal:'aal2',exp:Math.round(Date.now()/1000)+3600})).toString('base64url');
@@ -65,6 +66,7 @@ async function fixture(t, external=false, options={}) {
       return json(route,id?rows.find(r=>r.id===id):rows);
     }
     if (url.pathname.endsWith('/lifecase_appointment_suggestions')) {
+      if(method==='GET') assert.equal(url.searchParams.get('details->>date'),'gte.'+new Date().toLocaleDateString('sv-SE',{timeZone:'Europe/Zurich'}));
       if (method==='PATCH') {
         assert.equal(request.postDataJSON().status,'accepted');
         writes.push({method,id:mail.id,status:'accepted'});
@@ -103,7 +105,7 @@ async function fixture(t, external=false, options={}) {
   await page.locator('#login-form [name=email]').fill(mailbox);
   await page.locator('#login-form [name=password]').fill('fixture-only-password');
   await page.locator('#login-form [type=submit]').click();
-  if(options.mobile) await page.getByRole('button',{name:'6 Terminvorschläge prüfen'}).click();
+  if(options.mobile) await page.getByRole('button',{name:options.pastFour?'1 Terminvorschlag prüfen':'5 Terminvorschläge prüfen'}).click();
   else await page.getByRole('navigation',{name:'Hauptnavigation'}).getByRole('button',{name:'Entscheidungen',exact:true}).click();
   return {page,target,shift,pending,dossier,writes,assistantCalls};
 }
@@ -156,29 +158,42 @@ test('deferred scan displays source, needs a case decision and saves only after 
   assert.equal(writes[1].fields.decisionState,'Erledigt');
 });
 
-test('actual mobile decision screen with six suggestions answers typo and numeric correction from the same data',async t=>{
+test('mobile decision screen ignores one expired proposal from six, matches Home and assistant even if cached server returns it',async t=>{
   const {page,writes,assistantCalls}=await fixture(t,false,{mobile:true,six:true});
-  await page.locator('#review-mail').getByText('6',{exact:true}).waitFor();
-  assert.equal(await page.locator('.decision-card').filter({hasText:'Mailvorschlag'}).count(),6);
+  await page.locator('#review-mail').getByText('5',{exact:true}).waitFor();
+  assert.equal(await page.locator('.decision-card').filter({hasText:'Mailvorschlag'}).count(),5);
   await page.locator('[data-assistant]:visible').first().click();
   const dialog=page.locator('dialog');
   const ask=async text=>{await dialog.getByRole('textbox',{name:'Deine Nachricht'}).fill(text);await dialog.getByRole('button',{name:'Nachricht senden'}).click();};
   await ask('welche termine hast du orfen?');
-  const reply=dialog.locator('.assistant-bubble.assistant').filter({hasText:'6 offene Terminvorschläge zur Prüfung:'}).last();
+  const reply=dialog.locator('.assistant-bubble.assistant').filter({hasText:'5 offene Terminvorschläge zur Prüfung:'}).last();
   await reply.waitFor();
   const answer=await reply.innerText();
   assert.match(answer,/Standortgespräch/);
-  for(let i=1;i<=5;i++)assert.match(answer,new RegExp('Synthetischer Vorschlag '+i));
-  assert.match(answer,/Datum bereits vorbei, noch zu prüfen/);
-  assert.equal(await dialog.locator('[data-assistant-mail-review]').count(),6);
+  for(let i=2;i<=5;i++)assert.match(answer,new RegExp('Synthetischer Vorschlag '+i));
+  assert.doesNotMatch(answer,/Synthetischer Vorschlag 1|Datum bereits vorbei/);
+  assert.equal(await dialog.locator('[data-assistant-mail-review]').count(),5);
   assert.doesNotMatch(answer,/Im Kalender und Arbeitsplan/);
   await ask('es steht 6');
-  await dialog.getByText(/Genau, die 6 beziehen sich auf die noch offenen Terminvorschläge/).waitFor();
-  assert.equal(await dialog.locator('[data-assistant-mail-review]').count(),6);
+  await dialog.getByText(/Nach der Aktualisierung sehe ich 5 statt 6 offene Terminvorschläge/).waitFor();
+  assert.equal(await dialog.locator('[data-assistant-mail-review]').count(),5);
   assert.equal(writes.length,0);
   assert.equal(assistantCalls.length,0);
   await ask('Welche Termine habe ich morgen?');
   await dialog.getByText(/Im Kalender und Arbeitsplan/).waitFor();
   assert.equal(writes.length,0);
   assert.equal(assistantCalls.length,0);
+});
+
+test('four expired suggestions and one live proposal: mobile Home, Entscheidungen and Terminprüfung all show only the live proposal',async t=>{
+  const {page,writes}=await fixture(t,false,{mobile:true,pastFour:true});
+  await page.locator('#review-mail').getByText('1',{exact:true}).waitFor();
+  assert.equal(await page.locator('.decision-card').filter({hasText:'Mailvorschlag'}).count(),1);
+  assert.equal(await page.getByText(/Synthetischer Vorschlag/).count(),0);
+  await page.getByRole('button',{name:'Mehr',exact:true}).click();
+  await page.locator('[data-view="Terminprüfung"]:visible').first().click();
+  await page.locator('[data-suggestion]').first().waitFor();
+  assert.equal(await page.locator('[data-suggestion]').count(),1);
+  assert.match(await page.locator('[data-suggestion]').innerText(),/Standortgespräch/);
+  assert.deepEqual(writes,[]);
 });

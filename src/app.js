@@ -56,7 +56,7 @@ const ctx = {
   importDriveFile: file => drive.importFile(file),
   importAssistantMail: (mail,getFile) => connected.showMailImport(mail,getFile),
   openAssistantRecord: id => openRecord(id,ctx), returnToAssistant: () => assistant.open(),
-  mailSuggestions: () => daily.state.suggestions,
+  mailSuggestions: () => daily.activeSuggestions(),
   mailActionSummary: () => mailActions.summary(), refreshMailActions: (force = false) => mailActions.load(force),
   async refreshMailSuggestions(force = false) { await daily.load(force); return !daily.state.error; },
   reviewMailSuggestion: id => daily.click({ suggestion: id }),
@@ -239,9 +239,9 @@ function mainView(sleep) {
   if (state.view === 'Übersicht') {
     const partial = briefingCalendarIncomplete({ connected: connected.state, lastSync, error: state.error });
     const snapshot = !state.loading && lastSync > 0 ?
-      briefingSnapshot(state.rows, connected.state.events, daily.state.suggestions.length) : null;
+      briefingSnapshot(state.rows, connected.state.events, daily.activeSuggestions().length) : null;
     return dashboard(state.rows, state.loading, connected.state, {
-      name: profileName(state.session?.user), suggestions: daily.state.suggestions.length, mailActions:mailActions.summary(), commitments:followups.summary(),
+      name: profileName(state.session?.user), suggestions: daily.activeSuggestions().length, mailActions:mailActions.summary(), commitments:followups.summary(),
       tomorrow: homeTomorrowInsight(state.rows, { calendarIncomplete: partial }),
       sleep: sleep ? renderSleepPlan(sleep, connected.state.recentSleep, { compact: true }) : '',
       // Pending proposals have their own row on Home, so the brief does not repeat them.
@@ -249,7 +249,7 @@ function mainView(sleep) {
     });
   }
   if (state.view === 'Tagesbrief') {
-    const suggestions = daily.state.suggestions.length;
+    const suggestions = daily.activeSuggestions().length;
     const ready = !state.loading && lastSync > 0;
     const partial = briefingCalendarIncomplete({ connected: connected.state, lastSync, error: state.error });
     const snapshot = ready ? briefingSnapshot(state.rows, connected.state.events, suggestions) : null;

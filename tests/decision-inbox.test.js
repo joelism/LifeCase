@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildDecisionInbox, exactMailEvent, possibleDecisionConflict, mailAppointmentIntent } from '../src/decision-inbox-model.js';
+import { activeMailSuggestions, buildDecisionInbox, exactMailEvent, possibleDecisionConflict, mailAppointmentIntent } from '../src/decision-inbox-model.js';
 
 const date = '2027-01-13';
 const shift = { id: 'shift', section: 'Kalender', fields: {kind:'Schicht',title:'Eigene Schicht',date,time:'13:00',endTime:'17:00'} };
@@ -104,4 +104,18 @@ test('Swiss local clock comparisons stay stable on the daylight saving change da
   const [result]=buildDecisionInbox({rows:[row],suggestions:[{...proposal,details:{...proposal.details,title:'Arzttermin',date:dst,time:'17:00'}}]}).mail;
   assert.equal(result.matches[0].date,dst);assert.equal(result.matches[0].time,'16:00');
   assert.equal(result.proposal.time,'17:00');assert.equal(result.changed,true);
+});
+
+test('expired mail proposals are excluded on the Swiss local day without modifying historical calendar records or source suggestions',()=>{
+  const old={...proposal,id:'expired',details:{...proposal.details,date:'2027-01-12'}};
+  const same={...proposal,id:'today',details:{...proposal.details,date:'2027-01-13',time:''}};
+  const future={...proposal,id:'future',details:{...proposal.details,date:'2027-01-14'}};
+  const all=[old,same,future];
+  const snapshot=structuredClone(all);
+  assert.deepEqual(activeMailSuggestions(all,'2027-01-13').map(row=>row.id),['today','future']);
+  const originalOld={...original,fields:{...original.fields,date:'2027-01-12'}};
+  assert.deepEqual(buildDecisionInbox({rows:[originalOld],suggestions:all,today:'2027-01-13'}).mail.map(row=>row.id),['today','future']);
+  assert.deepEqual(activeMailSuggestions(all,'2027-01-14').map(row=>row.id),['future']);
+  assert.deepEqual(all,snapshot);
+  assert.equal(originalOld.fields.date,'2027-01-12');
 });

@@ -2,7 +2,7 @@ import { archive, findRecord, message, records, saveImportedMail, saveIntakeReco
 import { connection } from './connections-api.js';
 import { expandEvents, providers } from './connected-model.js';
 import { dailyData, decideSuggestion, setDailyRules } from './daily-api.js';
-import { buildDecisionInbox, exactMailEvent } from './decision-inbox-model.js';
+import { activeMailSuggestions, buildDecisionInbox, exactMailEvent } from './decision-inbox-model.js';
 import { itemsOf } from './daily-views.js';
 import { closeDialog, errorAt, openDialog, openRecord } from './editor.js';
 import { icon } from './icons.js';
@@ -24,6 +24,7 @@ const hasRealDate = date => /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(
 
 export function makeDaily(ctx, getAccounts) {
   const state = initial();
+  const activeSuggestions = () => activeMailSuggestions(state.suggestions,today());
   let lastLoad = 0;
   let pendingLoad = null;
   let listBusy = false;
@@ -602,7 +603,7 @@ export function makeDaily(ctx, getAccounts) {
   const isReviewedLocalEvent = event => event.row && sectionOf(event.row) === 'Kalender';
   const mailDecision = (item, update = {}, external = ctx.externalEvents?.() || [], currentRows = ctx.rows()) => buildDecisionInbox({
     rows: currentRows, external,
-    suggestions: [{...item,details:{...item.details,...update}}],
+    suggestions: [{...item,details:{...item.details,...update}}],today:today(),
   }).mail[0];
   const snapshotMatches = decision => JSON.stringify((decision?.matches || []).map(event =>
     [event.key,event.row?.revision,event.date,event.time,event.endTime,event.location,event.linked]).sort((a,b)=>a[0].localeCompare(b[0])));
@@ -630,8 +631,8 @@ export function makeDaily(ctx, getAccounts) {
   async function openSuggestion(id, correctedTime = '') {
     if (reviewing) return false;
     const epoch = ctx.epoch();
-    const item = state.suggestions.find(row => row.id === id);
-    if (!item) return false;
+    const item = activeSuggestions().find(row => row.id === id);
+    if (!item) { ctx.notify('Dieser Terminvorschlag ist nicht mehr offen.'); return false; }
     const data = {...item.details,location:appointmentSuggestionLocation(item.details)};
     const time = clock.test(correctedTime) ? correctedTime : data.time;
     const endTime = time === data.time ? data.endTime : '';
@@ -692,7 +693,7 @@ export function makeDaily(ctx, getAccounts) {
       // proposal and exact target revision, so a concurrently declined mail cannot mutate a date.
       const [,freshRows,calendarRefresh] = await Promise.all([load(true),records(),mailCalendars(data.date,record.date)]);
       if (epoch !== ctx.epoch()) return;
-      const pending = state.suggestions.find(row => row.id === id);
+      const pending = activeSuggestions().find(row => row.id === id);
       if (!pending || state.error) throw userError('Der Vorschlag ist nicht mehr offen oder konnte nicht geprüft werden.');
       if (calendarRefresh.incomplete) throw userError('Der verbundene Kalender konnte nicht geprüft werden. Versuche es erneut.');
       if (JSON.stringify(pending.details) !== JSON.stringify(item.details)) throw userError('Der Mailvorschlag wurde aktualisiert. Öffne ihn erneut.');
@@ -795,5 +796,5 @@ export function makeDaily(ctx, getAccounts) {
       ctx.notify(enabled ? 'Mailprüfung aktiviert.' : 'Mailprüfung pausiert.');
     });
   }
-  return { state, reset, load, reviewSuggestion, click, submitPage, changeList };
+  return { state, activeSuggestions, reset, load, reviewSuggestion, click, submitPage, changeList };
 }

@@ -1,3 +1,4 @@
+import { activeMailSuggestions } from './decision-inbox-model.js';
 import { icon } from './icons.js';
 import { isActive, nameOf, sectionOf, showDate, showTimestamp, value } from './model.js';
 import { providers } from './connected-model.js';
@@ -69,6 +70,7 @@ export function scanPage(rows) {
 
 const runStatus = value => ({ ok: 'Erfolgreich', partial: 'Teilweise geprüft', failed: 'Verbindung prüfen' })[value];
 export function mailReview(state, accounts) {
+  const openSuggestions=activeMailSuggestions(state.suggestions);
   const ready = Object.keys(providers).some(key => accounts?.[key]?.connected);
   const rules = state.rules;
   return heading('Terminprüfung', button('Verbindungen', 'view', 'Verbindungen', 'link')) +
@@ -84,7 +86,7 @@ export function mailReview(state, accounts) {
     (state.runs.length ? '<div class="mail-run-list">' + state.runs.map(run => '<div><strong>' + esc(providers[run.provider].title) + '</strong><span>' +
       esc(showTimestamp(run.checked_at)) + ' · ' + esc(runStatus(run.status)) + ' · ' + run.checked + ' geprüft, ' + run.saved + ' gespeichert, ' +
       run.suggested + ' vorgeschlagen</span></div>').join('') + '</div>' : '') + '</div>') +
-    panel('Vorschläge zur Prüfung', state.suggestions.length ? state.suggestions.map(row => '<button type="button" class="row" data-suggestion="' +
+    panel('Vorschläge zur Prüfung', openSuggestions.length ? openSuggestions.map(row => '<button type="button" class="row" data-suggestion="' +
       esc(row.id) + '"><span class="tile-icon amber">' + icon('calendar', 18) + '</span><span class="row-info"><span class="row-title">' + esc(row.details.title) +
       '</span><span class="row-sub">' + esc([showDate(row.details.date), row.details.time || 'Uhrzeit fehlt',
         row.details.reason || providers[row.provider].title].join(' · ')) + '</span></span>' + icon('right', 17) + '</button>').join('') :
