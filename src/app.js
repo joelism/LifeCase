@@ -6,7 +6,7 @@ import { isSleepPlanningTime, planSleep, sleepMorning, sleepMorningCanBeSaved, s
 import { renderSleepPlan, sleepSettingsFields } from './sleep-views.js';
 import { appointmentCheckIns } from './appointment-care.js';
 import { openAppointmentCheckIn } from './appointment-dialogs.js';
-import { briefingSnapshot, makeDailyBriefing } from './daily-briefing.js';
+import { briefingCalendarIncomplete, briefingSnapshot, makeDailyBriefing } from './daily-briefing.js';
 import { makePlanner } from './planner.js';
 import { preparationForRow } from './planning.js';
 import { makeAssistant } from './assistant-chat.js';
@@ -226,23 +226,26 @@ async function saveSleepMorning(answer, epoch) {
 }
 function mainView(sleep) {
   if (state.view === 'Übersicht') {
-    const snapshot = !state.loading && !connected.state.calendarLoading && lastSync > 0 ?
+    const partial = briefingCalendarIncomplete({ connected: connected.state, lastSync, error: state.error });
+    const snapshot = !state.loading && lastSync > 0 ?
       briefingSnapshot(state.rows, connected.state.events, daily.state.suggestions.length) : null;
     return dashboard(state.rows, state.loading, connected.state, {
       name: profileName(state.session?.user), suggestions: daily.state.suggestions.length,
-      tomorrow: homeTomorrowInsight(state.rows, { calendarIncomplete: !lastSync || Boolean(state.error) }),
+      tomorrow: homeTomorrowInsight(state.rows, { calendarIncomplete: partial }),
       sleep: sleep ? renderSleepPlan(sleep, connected.state.recentSleep, { compact: true }) : '',
       // Pending proposals have their own row on Home, so the brief does not repeat them.
-      briefing: snapshot ? briefing.home({ ...snapshot, facts: { ...snapshot.facts, suggestions: 0 } }, Boolean(state.error || connected.state.calendarErrors.length)) : '',
+      briefing: snapshot ? briefing.home({ ...snapshot, facts: { ...snapshot.facts, suggestions: 0 } }, partial) : '',
     });
   }
   if (state.view === 'Tagesbrief') {
     const suggestions = daily.state.suggestions.length;
-    const ready = !state.loading && !connected.state.calendarLoading && lastSync > 0;
+    const ready = !state.loading && lastSync > 0;
+    const partial = briefingCalendarIncomplete({ connected: connected.state, lastSync, error: state.error });
     const snapshot = ready ? briefingSnapshot(state.rows, connected.state.events, suggestions) : null;
-    if (snapshot) queueMicrotask(() => { if (state.verified && state.view === 'Tagesbrief') briefing.refresh(snapshot); });
+    // Do not ask AI to summarize incomplete calendars. Local observations remain useful.
+    if (snapshot && !partial) queueMicrotask(() => { if (state.verified && state.view === 'Tagesbrief') briefing.refresh(snapshot); });
     return dailyDetails(state.rows, state.loading, connected.state, {
-      suggestions, commitments: followups.summary(), briefing: snapshot ? briefing.view(snapshot) : '',
+      suggestions, commitments: followups.summary(), briefing: snapshot ? briefing.view(snapshot, partial) : '',
       sleep: sleep ? renderSleepPlan(sleep, connected.state.recentSleep) : '',
     });
   }
