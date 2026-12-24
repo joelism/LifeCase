@@ -178,7 +178,7 @@ export function homeBriefing(snapshot, partial = false) {
     appointments && appointments + (appointments === 1 ? ' Termin' : ' Termine'),
     shifts && shifts + (shifts === 1 ? ' Schicht' : ' Schichten'),
     tasks && tasks + (tasks === 1 ? ' Aufgabe oder Frist' : ' Aufgaben und Fristen'),
-  ].filter(Boolean).join(' · ') || (partial ? 'Noch keine Einträge geladen' : 'Keine datierten Einträge');
+  ].filter(Boolean).join(' · ') || (partial ? 'Noch keine Einträge geladen' : 'Keine festen Termine');
   const attention = [
     overdue && overdue + (overdue === 1 ? ' überfällige Aufgabe' : ' überfällige Aufgaben'),
     reminders && reminders + (reminders === 1 ? ' fällige Erinnerung' : ' fällige Erinnerungen'),
@@ -235,7 +235,7 @@ export function makeDailyBriefing(ctx) {
       item.appointments ? item.appointments + (item.appointments === 1 ? ' Termin' : ' Termine') : '',
       item.shifts ? item.shifts + (item.shifts === 1 ? ' Schicht' : ' Schichten') : '',
       item.tasks ? item.tasks + (item.tasks === 1 ? ' Aufgabe oder Frist' : ' Aufgaben und Fristen') : '',
-    ].filter(Boolean).join(' · ') || (partial ? 'Noch keine Einträge geladen' : 'Keine datierten Einträge'));
+    ].filter(Boolean).join(' · ') || (partial ? 'Noch keine Einträge geladen' : 'Keine festen Termine'));
     const offer = snapshot.options[brief?.help] || Object.values(snapshot.options)[0];
     const alerts = [countLabel(snapshot.local?.expiredCount, 'abgelaufenes Dokument', 'abgelaufene Dokumente'), overdue && overdue + (overdue === 1 ? ' überfällige Aufgabe' : ' überfällige Aufgaben'),
       expiring && expiring + (expiring === 1 ? ' Dokument läuft bald ab' : ' Dokumente laufen bald ab'),

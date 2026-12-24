@@ -685,6 +685,7 @@ document.addEventListener('click', async event => {
   else if ('create' in action) editRecord(action.create, null, ctx,
     action.create === 'Kalender' && state.calendar.selected ? { date: state.calendar.selected } : {});
   else if ('calendarToday' in action) showCalendarDate(today());
+  else if (action.calendarDate) showCalendarDate(action.calendarDate);
   else if ('calendarTomorrow' in action) showCalendarDate(shiftDate(today(), 1));
   else if ('calendarArchive' in action) go('Kalender', 'archiv');
   else if ('day' in action) {

@@ -434,16 +434,17 @@ test('new layout gives iPhone-sized screens direct everyday actions and a keyboa
   const f = await fixture(t, false, true);
   const {page} = f;
   const mobile = page.getByRole('navigation', {name:'Mobile Navigation'});
-  await page.getByText('Schicht Testfiliale', {exact:true}).waitFor();
+  await page.locator('.focus-agenda').getByText('Schicht Testfiliale', {exact:true}).waitFor();
   await page.getByRole('heading', {name:'Tagesplan', exact:true}).waitFor();
   assert.equal(await mobile.locator('[aria-current=page]').innerText(), 'Home');
   assert.equal(await mobile.locator('button').nth(2).getAttribute('data-view'), 'Übersicht');
   assert.equal(await mobile.getByRole('button',{name:'Scannen',exact:true}).count(),1);
   assert.equal(await mobile.getByRole('button',{name:/Chat mit LifeCase/}).count(),1);
   assert.equal(await page.locator('main .focus-agenda').count(), 1);
-  assert.ok((await page.locator('.home-head').boundingBox()).height < 80, 'title stays compact on the iPhone viewport');
+  assert.ok((await page.locator('.home-head').boundingBox()).height < 340, 'the stage leaves room for the day on an iPhone');
+  assert.equal(await page.locator('.home-week button').count(), 7);
   const capture = await page.getByRole('button',{name:'Erfassen',exact:true}).boundingBox();
-  assert.ok(capture.width >= 44 && capture.height >= 44 && capture.y > 650, 'capture stays within thumb reach');
+  assert.ok(capture.width >= 44 && capture.height >= 44 && capture.y < 400, 'capture is visible without scrolling');
   assert.equal(await page.locator('.focus-entry').count(), 2);
   assert.equal(await page.locator('.focus-entry').first().getByText('09:00',{exact:true}).count(),1);
   await page.getByRole('button',{name:'1 Terminvorschlag prüfen',exact:true}).waitFor();
@@ -623,13 +624,13 @@ test('home keeps the longest date and an all-day label on one line at iPhone wid
   const {page} = f;
   const label = page.locator('.focus-agenda .focus-time strong').filter({hasText:'Ganztägig'});
   await label.waitFor();
-  await page.locator('.home-head time').evaluate(el => { el.textContent = 'Donnerstag, 24. Dezember'; });
+  await page.locator('.mobile-title time').evaluate(el => { el.textContent = 'Donnerstag, 24. Dezember'; });
   for (const width of [375,390,393,430]) {
     await page.setViewportSize({width,height:852});
-    for (const target of [label, page.locator('.home-head time')]) {
+    for (const target of [label, page.locator('.mobile-title time')]) {
       const fit = await target.evaluate(el => {
         const range = document.createRange(); range.selectNodeContents(el);
-        return range.getClientRects().length === 1 && range.getBoundingClientRect().right <= el.closest('.focus-time, .home-head').getBoundingClientRect().right + 0.5;
+        return range.getClientRects().length === 1 && range.getBoundingClientRect().right <= el.closest('.focus-time, .mobile-brand').getBoundingClientRect().right + 0.5;
       });
       assert.equal(fit, true, 'label stays on one line at ' + width + 'px');
     }
@@ -645,7 +646,7 @@ test('page titles stay clear of the header tools and never widen a small screen'
     for (const view of ['Gesundheitsdaten','Entscheidungen','Verbindungen','Terminprüfung','Arztzeugnisse']) {
       await page.getByRole('button',{name:'Mehr',exact:true}).click();
       await page.locator('[data-view="' + view + '"]:visible').first().click();
-      const fit = await page.locator('main h1').evaluate(el => {
+      const fit = await page.locator('.mobile-title').evaluate(el => {
         const range = document.createRange(); range.selectNodeContents(el);
         return range.getBoundingClientRect().right <= document.querySelector('.top-actions .find').getBoundingClientRect().left + 14 &&
           document.documentElement.scrollWidth <= innerWidth;
@@ -1209,4 +1210,18 @@ test('ambiguous appointment and existing case note expose a local choice or pres
   await f.page.getByRole('button',{name:'Änderung prüfen'}).click();
   assert.equal(await f.page.locator('dialog [name=notes]').inputValue(),'Bisherige Notiz\n\ndass ich Unterlagen morgen sende');
   assert.deepEqual(f.assistantWrites,[]);assert.equal(f.AI.length,0);assert.deepEqual(f.errors,[]);
+});
+
+test('home leads with the next entry and its week strip opens the chosen calendar day', async t => {
+  const f = await fixture(t, false, true, 'confirmed');
+  const {page} = f;
+  const week = page.getByRole('navigation',{name:'Diese Woche'});
+  await week.locator('[aria-current=date]').waitFor();
+  assert.equal(await week.locator('[aria-current=date]').getAttribute('data-calendar-date'), '2026-12-02');
+  assert.ok((await page.locator('.home-head h1').innerText()).length > 3);
+  await week.getByRole('button',{name:/3\. Dezember/}).click();
+  await page.getByRole('heading',{name:'Kalender',exact:true,level:1}).waitFor();
+  assert.equal(await page.locator('.day[aria-pressed=true]').getAttribute('data-day'),'2026-12-03');
+  assert.deepEqual(f.calendarWrites,[]);
+  assert.deepEqual(f.errors,[]);
 });

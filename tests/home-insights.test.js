@@ -82,3 +82,18 @@ test('home marks the running entry, fades finished appointments and never fades 
   assert.equal(phase(late, 'Vorbei0'), undefined);
   assert.match(late, /Alle 7 anzeigen/);
 });
+
+test('home stage names the running entry, a quiet holiday or a finished day without inventing plans', async t => {
+  const { dashboard } = await import('../src/views.js');
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-24T07:10:00Z') }); // 08:10 in Switzerland.
+  const entry = (time, endTime, kind = 'Termin') => shift('x', time, endTime, { date: '2026-12-24', title: 'Probe', kind, location: '' });
+  const stage = (rows, events = [], extra = {}) => dashboard(rows, false, { events, calendarErrors: [], ...extra }).match(/<h1>(.*?)<\/h1><p>(.*?)<\/p>/).slice(1);
+  assert.deepEqual(stage([entry('09:00', '09:30')]), ['Probe', 'um 09:00 · in 50 Min.']);
+  assert.deepEqual(stage([entry('08:00', '08:30')]), ['Probe', 'bis 08:30']);
+  assert.equal(stage([entry('06:00', '07:00')])[0], 'Alle Termine vorbei');
+  assert.deepEqual(stage([entry('', '', 'Aufgabe')]), ['Keine Termine', '1 Aufgabe für heute offen']);
+  const holiday = { provider: 'microsoft', id: 'h', date: '2026-12-24', endDate: '2026-12-24', time: '', endTime: '', allDay: true, title: 'Heiligabend' };
+  assert.equal(stage([], [holiday])[0], 'Heiligabend');
+  assert.equal(stage([])[0], 'Nichts geplant');
+  assert.equal(stage([], [], { calendarErrors: ['x'] })[0], 'Heute');
+});
