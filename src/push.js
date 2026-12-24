@@ -35,3 +35,29 @@ export async function disablePush() {
   try { await connection('push-unsubscribe', { endpoint: subscription.endpoint }); }
   finally { await subscription.unsubscribe(); }
 }
+
+
+// The existing device enrollment does not opt in to a new kind of push.
+export async function timedPushStatus() {
+  if (!pushSupported() || Notification.permission !== 'granted') return { local: false, subscribed: false, enabled: false, activatedAt: null };
+  const subscription = await (await registration())?.pushManager?.getSubscription();
+  if (!subscription) return { local: false, subscribed: false, enabled: false, activatedAt: null };
+  const result = await connection('push-timed-status', { endpoint: subscription.endpoint });
+  return verifiedTimedStatus(result);
+}
+function verifiedTimedStatus(result) {
+  if (typeof result?.enabled !== 'boolean' || typeof result?.subscribed !== 'boolean' ||
+      (result.enabled && (!result.subscribed || !Number.isFinite(Date.parse(result.activatedAt))))) {
+    throw userError('Der Status der zeitgesteuerten Erinnerungen konnte nicht geprüft werden.');
+  }
+  return { local: true, subscribed: result.subscribed, enabled: result.enabled && result.subscribed,
+    activatedAt: result.enabled ? result.activatedAt : null };
+}
+export async function setTimedPush(enabled) {
+  if (typeof enabled !== 'boolean' || !pushSupported() || Notification.permission !== 'granted') throw userError('Aktiviere zuerst Push auf diesem Gerät.');
+  const subscription = await (await registration())?.pushManager?.getSubscription();
+  if (!subscription) throw userError('Aktiviere zuerst Push auf diesem Gerät.');
+  const result = verifiedTimedStatus(await connection('push-timed-enable', { endpoint: subscription.endpoint, enabled }));
+  if (!result.subscribed || result.enabled !== enabled) throw userError('Die Einstellung konnte nicht bestätigt werden.');
+  return result;
+}
