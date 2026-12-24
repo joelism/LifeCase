@@ -29,6 +29,8 @@ async function fixture(t, external=false, options={}) {
   const more=(options.six||options.pastFour)?Array.from({length:options.pastFour?4:5},(_,i)=>({id:'41000000-0000-4000-8000-'+String(i+1).padStart(12,'0'),
     provider:'microsoft',intake_key:'demo-'+i,details:{title:'Synthetischer Vorschlag '+(i+1),
     date:options.pastFour||i===0?pastDay:day,time:'10:00',evidence:'Ein neuer Terminvorschlag.'}})):[];
+  if(options.pastFour) more.push({id:'41000000-0000-4000-8000-000000000009',provider:'microsoft',intake_key:'cutoff-demo',
+    details:{title:'Synthetischer Stichtag',date:day,time:'',evidence:'Bitte richten Sie Ihre Fragen und Anliegen bis zum '+day+' an unser Büro.'}});
   const writes=[],assistantCalls=[];
   const json=(route,obj,status=200)=>route.fulfill({status,headers:{'Content-Type':'application/json; charset=utf-8','Access-Control-Allow-Origin':origin,'Access-Control-Allow-Headers':'*'},body:JSON.stringify(obj)});
   const payload=Buffer.from(JSON.stringify({sub:user.id,aal:'aal2',exp:Math.round(Date.now()/1000)+3600})).toString('base64url');
@@ -185,11 +187,11 @@ test('mobile decision screen ignores one expired proposal from six, matches Home
   assert.equal(assistantCalls.length,0);
 });
 
-test('four expired suggestions and one live proposal: mobile Home, Entscheidungen and Terminprüfung all show only the live proposal',async t=>{
+test('four expired suggestions, a future administrative cutoff and one live proposal: mobile Home, Entscheidungen and Terminprüfung show only the live proposal',async t=>{
   const {page,writes}=await fixture(t,false,{mobile:true,pastFour:true});
   await page.locator('#review-mail').getByText('1',{exact:true}).waitFor();
   assert.equal(await page.locator('.decision-card').filter({hasText:'Mailvorschlag'}).count(),1);
-  assert.equal(await page.getByText(/Synthetischer Vorschlag/).count(),0);
+  assert.equal(await page.getByText(/Synthetischer Vorschlag|Synthetischer Stichtag/).count(),0);
   await page.getByRole('button',{name:'Mehr',exact:true}).click();
   await page.locator('[data-view="Terminprüfung"]:visible').first().click();
   await page.locator('[data-suggestion]').first().waitFor();

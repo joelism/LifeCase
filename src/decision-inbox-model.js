@@ -1,3 +1,4 @@
+import { isAdministrativeMailDate } from '../supabase/functions/lifecase-connect/appointment-intake.js';
 import { displayedAgenda, providers } from './connected-model.js';
 import { calendarRecordTitle } from './calendar-assistant.js';
 import { calendarOverlap } from './calendar-conflicts.js';
@@ -72,7 +73,10 @@ export function exactMailEvent(a,b) {
 // Keep today's proposals even if their clock time was not reliably captured.
 export function activeMailSuggestions(suggestions = [], day = swissToday()) {
   return suggestions.filter(item=>item?.id && item.details?.title && isDate(item.details.date) &&
-    (!day || item.details.date >= day));
+    (!day || item.details.date >= day) &&
+    // Legacy false suggestions with no recognized appointment time can be
+    // hidden without deleting their source evidence.
+    (isClock(item.details.time) || !isAdministrativeMailDate(item.details.evidence,item.details.date)));
 }
 
 // The automatic ingestion RPC creates calendar records without a suggestion;

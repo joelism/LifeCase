@@ -31,7 +31,11 @@ export function makeDaily(ctx, getAccounts) {
     const recent=recentMailAppointments(rows);
     const keys=[...new Set(recent.map(row=>row.fields.intakeKey))].sort();
     const signature=keys.join('|');
-    if(autoPending===signature && signature || signature===autoSignature && Date.now()-autoChecked<120000) return;
+    // Most synchronizations have no new imports. Do not rerender an empty
+    // notification or issue any request; the normal sync renders the page.
+    if(!keys.length){++autoSerial;verifiedAutoKeys=new Set();autoSignature='';autoPending='';autoChecked=Date.now();return;}
+    if(autoPending===signature || signature===autoSignature && Date.now()-autoChecked<120000) return;
+    const oldSignature=[...verifiedAutoKeys].sort().join('|');
     const serial=++autoSerial, epoch=ctx.epoch();
     autoPending=signature;
     // Do not mislabel a manual acceptance while its exact key is being checked.
@@ -45,7 +49,10 @@ export function makeDaily(ctx, getAccounts) {
       if(epoch!==ctx.epoch() || serial!==autoSerial)return;
       verifiedAutoKeys=new Set();autoSignature='';autoChecked=0;
     } finally {
-      if(epoch===ctx.epoch() && serial===autoSerial){autoPending='';refreshView();}
+      if(epoch===ctx.epoch() && serial===autoSerial){
+        autoPending='';
+        if(oldSignature!==[...verifiedAutoKeys].sort().join('|') && ['Übersicht','Tagesbrief'].includes(ctx.view())) ctx.render();
+      }
     }
   }
   let lastLoad = 0;

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appointmentSuggestionLocation, detectAppointments, detectShifts, readDates } from '../supabase/functions/lifecase-connect/appointment-intake.js';
+import { appointmentSuggestionLocation, isAdministrativeMailDate, detectAppointments, detectShifts, readDates } from '../supabase/functions/lifecase-connect/appointment-intake.js';
 import { incomingMailPage } from '../supabase/functions/lifecase-connect/providers.js';
 import { planCandidates } from '../src/scan-layout.js';
 import { calendarFile } from '../src/calendar-file.js';
@@ -188,4 +188,18 @@ test('automatic mail appointment checks connected calendars only for an otherwis
   let calls=0;const tentative={...candidate,automatic:false};
   assert.equal(await guardAutomaticMail(tentative,async()=>{calls++;return []}),tentative);
   assert.equal(calls,0);
+});
+
+test('a change of contact person or reply deadline in an invitation is not a second appointment',()=>{
+  const reference=new Date('2026-12-24');
+  const note='Ab Januar betreut eine andere Bezugsperson den Fall. Gerne dürfen Sie Fragen und Anliegen bis zum 10.01.2027 an mich richten.';
+  const body='Ich lade Sie zum Gespräch am 25.02.2027 um 14:00 Uhr an die Beispielstrasse 1, in 5000 Aarau ein.\n'+note;
+  const rows=detectAppointments({subject:'Termin Standortgespräch',body,reference});
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].date,'2027-02-25');
+  assert.equal(rows[0].time,'14:00');
+  assert.equal(rows[0].automatic,true);
+  assert.equal(isAdministrativeMailDate(note,'2027-01-10',reference),true);
+  assert.equal(isAdministrativeMailDate('Ihr Termin ist am 10.01.2027.', '2027-01-10',reference),false);
+  assert.equal(isAdministrativeMailDate(note,'2027-02-25',reference),false);
 });

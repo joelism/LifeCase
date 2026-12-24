@@ -1167,3 +1167,7 @@ dialog:has(.appointment-mail-editor) .dialog-body,
 @media(max-width:420px){
  .appointment-mail-editor input[type="date"],.appointment-mail-editor input[type="time"]{display:block;-webkit-appearance:none;appearance:none;width:100%}
 }
+
+/* Keep long section titles clear of the search and notification buttons on
+   the smallest iPhone widths, without shrinking the normal mobile header. */
+@media(max-width:350px){.mobile-title{font-size:20px;letter-spacing:-.035em}}

@@ -84,6 +84,24 @@ export function readDates(text, reference = new Date()) {
     return date ? [{ date, index: match.index, length: match[0].length, evidence: match[0], explicitYear: Boolean(writtenYear) }] : [];
   });
 }
+// A date in the same invitation is not necessarily another appointment.
+// Recognise explicit administrative cutoff/effective dates only when linked
+// to correspondence, responsibility, paperwork or a reply, not a meeting.
+function administrativeDate(text,match) {
+  const before=text.slice(0,match.index);
+  const after=text.slice(match.index+match.length);
+  const lead=before.split(/(?<=[.!?])\s+(?=\p{Lu})|\n|[;|]/u).at(-1);
+  const tail=after.split(/(?<=[.!?])\s+(?=\p{Lu})|\n|[;|]/u)[0];
+  if(!/\b(?:bis(?:\s+spätestens)?(?:\s+(?:zum|am|dem))?|spätestens(?:\s+(?:am|bis|zum))?|ab(?:\s+(?:dem|am))?|vor(?:\s+dem)?)\s*$/iu.test(lead))return false;
+  const clause=lead+' '+tail;
+  return /\b(?:fragen|anliegen|rückmeldung\w*|antwort\w*|antworten|einreichen|einsenden|unterlagen|dokumente|formular\w*|zuständig\w*|bezugsperson\w*|ansprechperson\w*|kontakt\w*|richten|frist|korrespondenz|rechnung\w*)\b/iu.test(clause)
+    && !/\b(?:termin|gespräch|sitzung|meeting)\b[^.!?;]{0,28}\b(?:dauert|findet|läuft|stattfindet|verschoben|verlegt)\b/iu.test(clause);
+}
+export function isAdministrativeMailDate(evidence,date,reference=new Date()) {
+  const body=String(evidence||'');
+  const matching=readDates(body,reference).filter(m=>m.date===date);
+  return matching.length>0&&matching.every(match=>administrativeDate(body,match));
+}
 const clock = '(?:[01]?\\d|2[0-3])(?:[:.h][0-5]\\d)?';
 const rangePattern = new RegExp('(?:^|[^\\d.])(' + clock + ')\\s*(?:-|–|—|bis|to)\\s*(' + clock + ')(?![\\d.:])(?:\\s*(?:Uhr|h)\\b)?', 'giu');
 const timePattern = /(?:\bum\s+|\bat\s+|\b(?=\d{1,2}:))([01]?\d|2[0-3])(?:(?:[:.h])([0-5]\d))?(?![\d./:])(?:\s*(?:Uhr|h)\b)?|(?<![\d.])([01]?\d|2[0-3])(?:(?:[:.h])([0-5]\d))?\s*Uhr\b/giu;
@@ -235,9 +253,10 @@ export function detectAppointments({ subject = '', body = '', reference = new Da
   const title = documentTitle(lines, subject);
   const candidates = new Map();
   for (const [index, line] of lines.entries()) {
-    const dates = readDates(line, reference);
+    const allDates = readDates(line, reference);
+    const dates = mode==='mail'?allDates.filter(match=>!administrativeDate(line,match)):allDates;
     if (!dates.length) continue;
-    const base = withoutDates(line, dates);
+    const base = withoutDates(line, allDates);
     const immediate = appointmentTimes(base, mode);
     const neighbors = !immediate.length && dates.length === 1 ? [lines[index + 1], lines[index - 1]]
       .filter(text => text && !readDates(text, reference).length && appointmentTimes(text, mode).length) : [];

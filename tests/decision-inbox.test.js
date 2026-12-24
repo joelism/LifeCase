@@ -119,3 +119,10 @@ test('expired mail proposals are excluded on the Swiss local day without modifyi
   assert.deepEqual(all,snapshot);
   assert.equal(originalOld.fields.date,'2027-01-12');
 });
+
+test('legacy administrative cutoff is not an open appointment even though its date is in the future',()=>{
+  const real={...proposal,details:{...proposal.details,date:'2027-02-25',time:'14:00'}};
+  const cutoff={id:'cutoff',details:{title:'Termin Gespräch',date:'2027-01-10',time:'',evidence:'Bitte richten Sie Fragen und Anliegen bis zum 10.01.2027 an unser Büro.'}};
+  assert.deepEqual(activeMailSuggestions([real,cutoff],'2026-12-24').map(r=>r.id),[real.id]);
+  assert.equal(cutoff.details.date,'2027-01-10');
+});
