@@ -1,7 +1,8 @@
 import { appointmentDayQuestion, appointmentQueryFacts, calendarRecordTitle, interpretAppointment, interpretTask } from './calendar-assistant.js';
 import { dossierEntries } from './assistant-dossiers.js';
 import { calendarDayEntries, calendarOccurrenceKey } from './calendar-conflicts.js';
-import { preparationContext, preparationForRow } from './planning.js';
+import { preparationContext, preparationForRow, preparationSource } from './planning.js';
+import { displayedAgenda } from './connected-model.js';
 import { CH_ZONE, calendarEntries, dateOf, isActive, nameOf, sectionOf, showDate, shiftDate, today, value } from './model.js';
 
 const fold = input => String(input ?? '').normalize('NFKD').replace(/\p{Diacritic}/gu,'').toLocaleLowerCase('de-CH')
@@ -48,11 +49,16 @@ export function localContextRequest(input, now = new Date(), lastDay = '') {
   const day=parsedDay||prior||date;
   const caseMatch=/\b(?:dossier|fall)\s*[:«"']?\s*(.+?)(?:[»"']|\s+(?:noch offen|offen|fällig|aktuell|anstehend|ausstehend|erledigt|vorbereiten|mitbringen|erledigen|prüfen|anschauen))?[?.!]*$/iu.exec(text);
   const caseQuery=caseMatch ? caseMatch[1].replace(/[?.!]$/u,'').trim().slice(0,160) : '';
+  const documentQuestion=/\b(?:unterlagen|dokument\p{L}*|beleg\p{L}*|vereinbarung\p{L}*|einreich\p{L}*|nachreich\p{L}*|besprochen|protokoll\p{L}*|arztzeugnis\p{L}*|rezept\p{L}*)\b/iu.test(text);
   const preparation=!/\b(?:musste\p{L}*|letzte\p{L}*|gestern|damals)\b/iu.test(text)&&/\b(?:vorbereit\p{L}*|mitbring\p{L}*)\b/iu.test(text)&&
     /\b(?:\p{L}*(?:gespräch|besprechung|termin)\p{L}*|dossier\p{L}*|fall|arztbesuch)\b/iu.test(text);
   if(preparation) {
     if(askDay) return {kind:'clarify',reply:askDay};
     return {kind:'prepare',text,caseQuery,day:dateValid(parsedDay)?parsedDay:'',time:explicitTime};
+  }
+  if(caseQuery&&documentQuestion) {
+    const sourceQuery=caseQuery.replace(/\s+(?:(?:einreich\p{L}*|nachreich\p{L}*|besprochen|vorleg\p{L}*|abgeb\p{L}*)(?:\s+(?:muss|soll|werden|wurde))?|(?:in|aus|zur|über|bei)\s+(?:(?:der|die|dem|den|das)\s+)?(?:vereinbarung\p{L}*|gespräch\p{L}*|protokoll\p{L}*|unterlagen|dokument\p{L}*))$/iu,'').trim();
+    return {kind:'case_document',query:sourceQuery,question:text};
   }
   if (caseQuery && (/\b(?:wie|was|welch\p{L}*|offen\p{L}*|stand|status|fehl\p{L}*|ansteh\p{L}*|fällig|aufgabe\p{L}*|frist\p{L}*)\b/iu.test(text)))
     return {kind:'case',query:caseQuery};
@@ -237,26 +243,31 @@ export function localAgendaSelection(entries,request,now=new Date()) {
   return {entries:items};
 }
 
-export function localPreparationCandidates(rows,request,now=new Date(),dossier=null) {
+export function localPreparationCandidates(rows,request,now=new Date(),dossier=null,events=[]) {
   const day=today(now), clock=localClock.format(now);
-  const pool=dossier?dossierEntries(rows,dossier.id):rows;
-  const active=calendarEntries(pool).filter(item=>item.state==='Offen'&&actualAppointment(item));
-  const filtered=active.filter(item=>(request.day?item.date===request.day:
-    item.date>=day&&item.date<=shiftDate(day,30)&&ongoingOrFuture(item,day,clock))&&
-    (!request.time||item.time===request.time));
-  const exact=filtered.filter(item=>{const title=itemTitle(item);return fold(title).length>=3&&contains(request.text,title)&&
-    !/^(?:termin|gesprach|besprechung|arzttermin|arztbesuch)$/iu.test(fold(title));});
-  const medical=/\b(?:arzttermin|arztbesuch|zahnarzt|therapie)\b/iu.test(request.text);
-  const broader=medical?filtered.filter(item=>item.kind==='Arztbesuch'||Boolean(item.row?.fields?.appointmentType)||
-    /\b(?:arzt|arzttermin|arztbesuch|zahnarzt|therapie)\b/iu.test(itemTitle(item))):filtered;
-  // Exact title matches lead; otherwise present the possibilities for a user to identify, never choose one silently.
-  const candidateItems=exact.length?exact:broader;
-  return candidateItems.map(item=>{
-    const source=preparationForRow(item.row);
-    if(!source)return null;
+  // An external event has no dossier association by title. Only an already
+  // linked preparation (stable provider/id/date) may scope it to a dossier.
+  const active=displayedAgenda(rows,events).filter(item=>item.state==='Offen'&&actualAppointment(item)&&
+    (!item.external||(item.external.busy!==false&&['google','microsoft'].includes(item.external.provider)&&typeof item.external.id==='string'&&item.external.id)));
+  const byKey=new Map();
+  for(const item of active) {
+    const source=item.external?preparationSource(item):preparationForRow(item.row);
+    if(!source||!dateValid(source.date))continue;
+    if(item.external && item.external.date!==source.date) continue; // only the actual occurrence
     const prep=rows.find(row=>isActive(row)&&sectionOf(row)==='Vorbereitung'&&value(row,'subjectKey')===source.key);
     const context=preparationContext(rows,source,prep);
-    return {row:item.row,date:item.date,time:item.time,title:itemTitle(item),documents:context.documents,
-      exact:exact.includes(item)};
-  }).filter(Boolean);
+    if(dossier&&!context.caseIds.includes(dossier.id))continue;
+    const date=source.date,time=source.time;
+    if(!(request.day?date===request.day:date>=day&&date<=shiftDate(day,30)&&ongoingOrFuture(item,day,clock))||
+      request.time&&time!==request.time)continue;
+    const title=itemTitle(item);
+    const exact=fold(title).length>=3&&contains(request.text,title)&&!/^(?:termin|gesprach|besprechung|arzttermin|arztbesuch)$/iu.test(fold(title));
+    const medical=item.kind==='Arztbesuch'||Boolean(item.row?.fields?.appointmentType)||/\b(?:arzt|arzttermin|arztbesuch|zahnarzt|therapie)\b/iu.test(title);
+    const candidate={row:item.row,external:item.external,sourceKey:source.key,date,time,title,documents:context.documents,documentCount:context.documentCount,exact,medical};
+    byKey.set(source.key,candidate);
+  }
+  const candidates=[...byKey.values()].sort((a,b)=>(a.date+(a.time||'24:00')).localeCompare(b.date+(b.time||'24:00')));
+  const exact=candidates.filter(item=>item.exact);
+  if(exact.length)return exact;
+  return /\b(?:arzttermin|arztbesuch|zahnarzt|therapie)\b/iu.test(request.text)?candidates.filter(item=>item.medical):candidates;
 }
