@@ -1,5 +1,7 @@
 import { agendaOverlap, mailProposalReply, pendingAgenda, proposalQuestion } from './assistant-agenda.js';
 import { makeWorkspace } from './assistant-workspace.js';
+import { guardAssistantResult, isReadOnlyQuestion, localContextRequest, localTaskOverview, localCaseOverview, needsAccountFacts } from './assistant-context.js';
+import { buildDecisionInbox } from './decision-inbox-model.js';
 import { appointmentQuestion, careIdentity, suggestAppointment } from './appointment-care.js';
 import { openAppointmentDraft, readAppointmentDraft } from './appointment-dialogs.js';
 import { assistantChronicleFields, dossierEntries, findAssistantDossier, reviewChronicleDossier } from './assistant-dossiers.js';
@@ -45,13 +47,14 @@ export function makeAssistant(ctx, currentAccounts) {
   let pendingAppointment = null;
   let sleepEditingDay = '';
   let agendaDay = '';
+  let lastAgendaDate = '';
   let agendaEntries = [];
   let showOtherMailQuestions = false;
   let quickMessage = '';
   let quickBusy = false;
   const add = (side, text, record = '', label = 'Eintrag ansehen', modelText = '') => { history = [...history.slice(-11), { side, text, record, label, modelText }]; };
   const workspace = makeWorkspace(ctx,add);
-  function reset() { workspace.reset(); history = []; draft = null; proposal = null; target = ''; busy = false; lastDate = ''; pendingMessage = ''; aiAvailable = null; pendingCase = null; pendingAppointment = null; lastChronicleId = ''; sleepEditingDay = ''; agendaDay = ''; agendaEntries = []; showOtherMailQuestions = false; quickMessage = ''; quickBusy = false; }
+  function reset() { workspace.reset(); history = []; draft = null; proposal = null; target = ''; busy = false; lastDate = ''; pendingMessage = ''; aiAvailable = null; pendingCase = null; pendingAppointment = null; lastChronicleId = ''; sleepEditingDay = ''; agendaDay = ''; lastAgendaDate = ''; agendaEntries = []; showOtherMailQuestions = false; quickMessage = ''; quickBusy = false; }
 
   function openSleepQuestion() {
     const sleep = ctx.sleepCheckIn();
@@ -222,7 +225,7 @@ export function makeAssistant(ctx, currentAccounts) {
       if (!quick) {
         lastDate = candidate.date;
         draft = null;
-        add('assistant', reply, record);
+        add('assistant', reply, record,'Eintrag ansehen','LifeCase hat den lokal bestätigten Termin geprüft.');
       }
       return { reply, record };
     };
@@ -354,16 +357,16 @@ export function makeAssistant(ctx, currentAccounts) {
     if (saved.archived_at) saved = await archive(saved, false);
     if (epoch !== ctx.epoch()) return;
     ctx.addRecord(saved);
-    if (saved.fields.status === 'Erledigt') add('assistant', '«' + nameOf(saved) + '» ist bereits als erledigt markiert.', saved.id);
+    if (saved.fields.status === 'Erledigt') add('assistant', '«' + nameOf(saved) + '» ist bereits als erledigt markiert.', saved.id,'Eintrag ansehen','LifeCase hat den Aufgabenstatus lokal geprüft.');
     else add('assistant', '«' + nameOf(saved) + '» steht ' + (fields.date ?
       'am ' + showDate(fields.date) + (fields.time ? ' um ' + fields.time + ' Uhr' : '') + ' in deiner Planung.' :
-      'unter «Aufgaben ohne Datum» in «Meine Woche».') + (dossier ? '\nDossier «' + nameOf(dossier) + '».' : ''), saved.id);
+      'unter «Aufgaben ohne Datum» in «Meine Woche».') + (dossier ? '\nDossier «' + nameOf(dossier) + '».' : ''), saved.id,'Eintrag ansehen','LifeCase hat die ausdrücklich gewünschte Aufgabe lokal gespeichert.');
     draft = null;
   }
   async function useOpenAI(epoch, question, fallback) {
-    const draft = pendingAppointment?.original;
-    const context = draft ? [{ role: 'assistant', content: ('Offener Entwurf (noch nicht gespeichert): ' +
-      [draft.title, draft.date, draft.time, draft.appointmentProvider, draft.location, draft.appointmentGoal, draft.appointmentExpected]
+    const pending = pendingAppointment?.original || draft;
+    const context = pending ? [{ role: 'assistant', content: ('Offener Entwurf (noch nicht gespeichert): ' +
+      [pending.title, pending.date, pending.time, pending.appointmentProvider, pending.location, pending.appointmentGoal, pending.appointmentExpected]
         .filter(Boolean).join(' · ')).slice(0, 600) }] : [];
     const transcript = history.map((row,i) => ({ role: row.side, content: (row.modelText || row.text).slice(0, i === history.length-1 ? 1800 : 600) }));
     const messages = [...transcript.slice(0, -1), ...context, transcript.at(-1)].slice(-8);
@@ -376,6 +379,13 @@ export function makeAssistant(ctx, currentAccounts) {
       throw error;
     }
     if (epoch !== ctx.epoch()) return;
+    const latest = history.at(-1)?.text || transcript.at(-1).content;
+    const earlier=history.slice(0,-1);
+    const checked=guardAssistantResult(result,{input:latest,lastDate,pendingDraft:pending,
+      priorUser:earlier.findLast(item=>item.side==='user')?.text,
+      priorAssistant:earlier.at(-1)?.side==='assistant'?earlier.at(-1).text:''});
+    result=checked.result;
+    if (!result) throw userError('Die Antwort von OpenAI war nicht vollständig.');
     if (fallback || result.action === 'sleep') {
       const answer = fallback ?? { date: result.date, wake: result.time };
       return recordSleepReply(answer, '', epoch, question);
@@ -384,7 +394,11 @@ export function makeAssistant(ctx, currentAccounts) {
       const clarifyDay = appointmentDayQuestion(transcript.at(-1).content);
       if (clarifyDay) { add('assistant', clarifyDay); return; }
     }
-    if (result.action === 'workspace') return workspace.execute(result, transcript.at(-1).content, epoch);
+    if (result.action === 'workspace') return workspace.execute(result, latest, epoch);
+    if (checked.review && ['appointment','task'].includes(result.action)) {
+      if (result.caseQuery) return resolveDossier({...result,reviewDraft:true},epoch);
+      return reviewGuardedDraft(result,epoch);
+    }
     if (result.action === 'chronicle' || result.action === 'case_overview' ||
         (result.caseQuery && ['appointment', 'task'].includes(result.action))) return resolveDossier(result, epoch);
     if (result.action === 'appointment') return beginAppointment(result.fields, epoch);
@@ -392,7 +406,22 @@ export function makeAssistant(ctx, currentAccounts) {
     if (result.action === 'lunch') return suggestLunch(result, epoch);
     if (result.action === 'agenda') return showAgenda(result.date, epoch);
     if (result.action !== 'answer' && result.action !== 'clarify') throw userError('Die Antwort von OpenAI war nicht vollständig.');
+    if (result.action==='answer'&&needsAccountFacts(latest)) {
+      add('assistant','Dazu möchte ich deine vorhandenen Angaben prüfen statt etwas zu vermuten. Nenne mir den Termin, das Dossier oder die konkrete E-Mail.');
+      return;
+    }
     add('assistant', result.reply);
+  }
+  async function reviewGuardedDraft(intent,epoch,dossier=null) {
+    if (epoch!==ctx.epoch()) return;
+    const fields={...intent.fields,...(dossier?{caseIds:[dossier.id]}:{})};
+    if (intent.action==='appointment') {
+      const identity=careIdentity(fields);
+      if (identity.type||identity.provider) return beginAppointment(fields,epoch,dossier);
+    }
+    draft=null;
+    add('assistant','Ich habe einen Entwurf erstellt. Prüfe die Angaben vor dem Speichern; noch wurde nichts eingetragen.');
+    editRecord('Kalender',null,ctx,{...fields,kind:intent.action==='appointment'?'Termin':fields.kind||'Aufgabe',status:'Offen'});
   }
   async function resolveDossier(intent, epoch) {
     const latest = await records();
@@ -437,12 +466,12 @@ export function makeAssistant(ctx, currentAccounts) {
   async function useDossier(intent, dossier, epoch) {
     if (intent.action === 'case_overview') {
       const latest = await records();
-      if (epoch !== ctx.epoch()) return;
-      const entries = dossierEntries(latest, dossier.id);
-      const recent = entries.slice(0, 6).map(row => [dateOf(row) && showDate(dateOf(row)), sectionOf(row), calendarRecordTitle(row)]
-        .filter(Boolean).join(' · '));
-      add('assistant', '«' + nameOf(dossier) + '» · ' + entries.length + (entries.length === 1 ? ' verknüpfter Eintrag' : ' verknüpfte Einträge') +
-        (recent.length ? '\n' + recent.join('\n') : ''), dossier.id, 'Dossier öffnen');
+      if (epoch!==ctx.epoch()) return;
+      add('assistant',localCaseOverview(latest,dossier),dossier.id,'Dossier öffnen','LifeCase hat die verknüpften Aufgaben, Termine und Dokumente des gewählten Dossiers lokal angezeigt.');
+    }
+    if (intent.reviewDraft && ['appointment','task'].includes(intent.action)) {
+      pendingCase=null;
+      return reviewGuardedDraft(intent,epoch,dossier);
     }
     if (intent.action === 'chronicle') {
       const key = await sha256(new Blob([JSON.stringify([dossier.id, intent.fields.date, intent.fields.original])]));
@@ -453,7 +482,7 @@ export function makeAssistant(ctx, currentAccounts) {
       ctx.addRecord(saved);
       lastChronicleId = dossier.id;
       add('assistant', '«' + nameOf(saved) + '» ' + (saved.archived_at ? 'liegt im Archiv von' : 'steht in der Chronik von') +
-        ' «' + nameOf(dossier) + '».\n' + showDate(fields.date) + ' · ' + fields.source, saved.id, 'Chronikeintrag öffnen');
+        ' «' + nameOf(dossier) + '».\n' + showDate(fields.date) + ' · ' + fields.source, saved.id, 'Chronikeintrag öffnen','LifeCase hat einen ausdrücklich bestätigten Chronikeintrag lokal gespeichert.');
     }
     if (intent.action === 'appointment') await beginAppointment({ ...intent.fields, caseIds: [dossier.id] }, epoch, dossier);
     if (intent.action === 'task') await addTask({ status: 'ready', fields: { ...intent.fields, caseIds: [dossier.id] } }, epoch, dossier);
@@ -476,12 +505,43 @@ export function makeAssistant(ctx, currentAccounts) {
     if (entries.length > lines.length) lines.push('Weitere Einträge findest du im Kalender.');
     if (result.incomplete) lines.push('Ein Teil der externen Kalender ist gerade nicht erreichbar.');
     if (!mailOk) lines.push('Offene Mailvorschläge konnten gerade nicht aktualisiert werden.');
+    const taskContext=localTaskOverview(result.originals,date,true);
+    if(taskContext.overdue.length) lines.push('Noch offen vor diesem Tag ('+taskContext.overdue.length+'): '+taskContext.overdue.slice(0,3).map(item=>calendarRecordTitle(item.row)).join(', ')+'.');
+    if(taskContext.withoutDate.length) lines.push('Aufgaben ohne Datum ('+taskContext.withoutDate.length+'): '+taskContext.withoutDate.slice(0,3).map(nameOf).join(', ')+'.');
     agendaDay = date;
+    lastAgendaDate=date;
     add('assistant', showDate(date) + '\n' +
       (entries.length ? 'Im Kalender und Arbeitsplan:\n' : 'Keine Kalendereinträge gefunden.\n') + lines.join('\n'),
       '', '', 'LifeCase hat den Tagesplan für ' + date + ' angezeigt.');
     // Only the app displays personal proposal data. It is not added to the model transcript.
     agendaEntries = result.entries.filter(item => item.state === 'Offen');
+  }
+  async function showLocalContext(request,epoch) {
+    if(request.kind==='clarify') {add('assistant',request.reply);return;}
+    if(request.kind==='agenda') return showAgenda(request.day,epoch);
+    if(request.kind==='case') return resolveDossier({action:'case_overview',caseQuery:request.query},epoch);
+    if(request.kind==='tasks') {
+      const rows=await records();
+      if(epoch!==ctx.epoch()) return;
+      lastAgendaDate=request.day;
+      add('assistant',localTaskOverview(rows,request.day,request.explicitDate).text,'','','LifeCase hat offene Aufgaben und Fristen lokal angezeigt.');
+      return;
+    }
+    if(request.kind==='decisions') {
+      const [rows,mailOk,calendarOk]=await Promise.all([records(),ctx.refreshMailSuggestions(true),ctx.refreshCalendar()]);
+      if(epoch!==ctx.epoch()) return;
+      const model=buildDecisionInbox({rows,external:ctx.externalEvents(),suggestions:ctx.mailSuggestions(),today:today()});
+      const lines=[model.mail.length+' offene Mailvorschläge',model.deferred.length+' zurückgestellte Scans',model.collisions.length+' Zeitkonflikte'];
+      for(const entry of model.mail.slice(0,5)){
+        const newer=[showDate(entry.proposal.date),entry.proposal.time].filter(Boolean).join(' ');
+        const older=entry.matches.slice(0,3).map(event=>[showDate(event.date),event.time,event.source].filter(Boolean).join(' ')).join(' / ');
+        lines.push(entry.title+' · '+entry.source+' · '+(older?'Vorhanden: '+older+' · Neu: ':'Vorgeschlagen: ')+newer);
+      }
+      if(!mailOk||calendarOk!==true)lines.push('Mindestens eine Quelle konnte nicht vollständig aktualisiert werden.');
+      lines.push('Prüfe offene Vorschläge unter «Entscheidungen». Bis zu deiner Bestätigung bleibt der Kalender unverändert.');
+      showOtherMailQuestions=true;
+      add('assistant',lines.join('\n'),'','','LifeCase hat die offenen Entscheidungen lokal angezeigt.');
+    }
   }
   function mailQuestions() {
     if (busy || pendingCase || pendingAppointment || proposal || draft) return [];
@@ -547,7 +607,7 @@ export function makeAssistant(ctx, currentAccounts) {
       shownSleep = openSleepQuestion();
       thread.innerHTML = content(shownSleep);
       scrollToEnd();
-      submit.disabled = busy || aiAvailable === null;
+      submit.disabled = busy;
     };
     trackViewport(dialog, form, scrollToEnd);
     field.addEventListener('input', () => { pendingMessage = field.value; });
@@ -634,6 +694,14 @@ export function makeAssistant(ctx, currentAccounts) {
       const text = field.value.trim();
       if (!text) return;
       const question = shownSleep;
+      const localRequest=localContextRequest(text,new Date(),lastAgendaDate);
+      if(localRequest) {
+        workspace.clear();
+        field.value='';pendingMessage='';
+        agendaDay='';agendaEntries=[];showOtherMailQuestions=false;
+        add('user',text);
+        return run(epoch=>showLocalContext(localRequest,epoch),text);
+      }
       const mail = mailQuestions();
       const reply = mail.length ? mailProposalReply(text) : null;
       if (reply) {
@@ -662,8 +730,8 @@ export function makeAssistant(ctx, currentAccounts) {
         });
       }
       const shift = interpretWorkShift(text);
-      const answer = readSleepReply(text, question?.plan.morning);
-      if (!shift && !answer && aiAvailable === null) return;
+      const answer = !isReadOnlyQuestion(text) ? readSleepReply(text, question?.plan.morning) : null;
+      if (!shift && !answer && aiAvailable === null) { ctx.notify('Die KI-Verbindung wird noch geprüft. Deine Nachricht bleibt erhalten.'); return; }
       workspace.clear();
       agendaDay = ''; agendaEntries = []; showOtherMailQuestions = false;
       field.value = '';
@@ -693,6 +761,9 @@ export function makeAssistant(ctx, currentAccounts) {
         return run(epoch => useOpenAI(epoch, question, answer), text);
       }
       if (answer) return run(epoch => recordSleepReply(answer, '', epoch, question), text);
+      if (isReadOnlyQuestion(text)) {
+        add('assistant','Diese Auskunft kann ich gerade nicht zuverlässig prüfen. Ich habe keinen Eintrag verändert.');draw();return;
+      }
       const task = interpretTask(text);
       const request = lunchRequest(text);
       if (task) return run(epoch => addTask(task, epoch));
@@ -740,3 +811,4 @@ function trackViewport(dialog, form, scrollToEnd) {
   dialog.addEventListener('close', cleanup, { once: true, signal: events.signal });
   update();
 }
+
