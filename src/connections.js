@@ -1,5 +1,5 @@
 import { makeProviderGrant } from './provider-grant.js';
-import { message, saveImportedMail, storeImportedOriginal, userError } from './backend.js';
+import { message, saveImportedMailOutcome, storeImportedOriginal, userError } from './backend.js';
 import { clearHealthRows, connection, healthRows, writeHealthRows } from './connections-api.js';
 import { expandEvents, providers } from './connected-model.js';
 import { selectedAccount, providerCacheIdentity, providerRefreshNeeded } from './provider-cache.js';
@@ -303,12 +303,18 @@ export function makeConnections(ctx) {
         const caseId = String(details.get('caseId') || '');
         const dossier = ctx.rows().find(row => row.id === caseId && sectionOf(row) === 'Fälle' && isActive(row));
         if (!dossier) throw userError('Wähle ein aktives Dossier.');
-        const saved = await saveImportedMail({
+        const {record:saved,outcome} = await saveImportedMailOutcome({
           title: mail.subject.slice(0, 250), kind: 'E-Mail', date: mail.day, source: provider + ' · ' + mail.sender,
           notes: mail.text.slice(0, 24000), externalKey: mail.key + ':' + caseId, caseIds: [caseId],
         });
         if (epoch !== ctx.epoch()) return;
         ctx.addRecord(saved);
+        if (outcome==='archived' || outcome==='changed') {
+          ctx.notify(outcome==='archived' ? 'Diese E-Mail ist bereits archiviert. Es wurde nichts wiederhergestellt oder ergänzt.' :
+            'Diese E-Mail ist bereits vorhanden, aber der Eintrag wurde verändert. Es wurde nichts überschrieben oder ergänzt.');
+          if (form.isConnected && modal.open) openRecord(saved.id,ctx);
+          return;
+        }
         const selected = details.getAll('attachments').map(id => mail.attachments.find(file => file.id === id)).filter(Boolean);
         const toSave = details.has('original') ? [{ id: '', name: mail.filename || mail.subject.slice(0, 160) + '.eml' }, ...selected] : selected;
         let failures = 0;
@@ -323,8 +329,9 @@ export function makeConnections(ctx) {
           } catch { failures++; }
         }
         if (epoch !== ctx.epoch()) return;
-        ctx.notify(failures ? 'E-Mail gespeichert. ' + failures + ' Datei(en) konnten nicht übernommen werden. Du kannst den Import wiederholen.' :
-          'E-Mail im Dossier «' + nameOf(dossier) + '» gespeichert.');
+        const savedMessage=outcome==='existing' ? 'E-Mail war bereits im Dossier «' + nameOf(dossier) + '» vorhanden.' :
+          'E-Mail im Dossier «' + nameOf(dossier) + '» gespeichert.';
+        ctx.notify(failures ? savedMessage + ' ' + failures + ' Datei(en) konnten nicht übernommen werden. Du kannst den Import wiederholen.' : savedMessage);
         if (!form.isConnected || !modal.open) return;
         if (details.has('task')) {
           const draft = mailTaskDraft(mail);

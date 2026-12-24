@@ -46,12 +46,16 @@ test('mobile mail dossier suggestion shows rationale, is editable, and never sav
     if(url.pathname==='/auth/v1/user') return json(route,user);
     if(url.pathname.endsWith('/lifecase_records')) {
       if(req.method()==='POST') {
-        const data=req.postDataJSON(); writes.push(data);
+        const data=req.postDataJSON();
+        const existing=rows.find(r=>r.section==='Beweismittel' && r.fields.externalKey===data.fields.externalKey);
+        if(existing) return route.fulfill({status:409,headers,body:JSON.stringify({code:'23505',message:'duplicate'})});
+        writes.push(data);
         const saved=record('20000000-0000-4000-8000-000000000099',data.section,data.fields);
         rows.push(saved); return json(route,saved);
       }
       const id=url.searchParams.get('id')?.slice(3);
-      return json(route,id?rows.find(r=>r.id===id):rows);
+      const key=url.searchParams.get('fields->>externalKey')?.slice(3);
+      return json(route,key?rows.find(r=>r.fields.externalKey===key):id?rows.find(r=>r.id===id):rows);
     }
     if(url.pathname.endsWith('/lifecase-connect')) {
       const request=req.postDataJSON();
@@ -90,5 +94,32 @@ test('mobile mail dossier suggestion shows rationale, is editable, and never sav
   await page.getByText('E-Mail im Dossier «Mietvertrag Wohnung» gespeichert.',{exact:true}).waitFor();
   assert.equal(writes.length,1);
   assert.deepEqual(writes[0].fields.caseIds,[otherId]);
+  const importAgain=async({attachments=false,task=false}={})=>{
+    await page.locator('dialog [data-close]').first().click();
+    await page.locator('[data-mail-open="mail-test"]').click();
+    await dialog.getByRole('button',{name:'Im Dossier speichern'}).waitFor();
+    await dialog.locator('[name=caseId]').selectOption(otherId);
+    await dialog.locator('[name=original]').setChecked(attachments);
+    await dialog.locator('[name=task]').setChecked(task);
+    await dialog.getByRole('button',{name:'Im Dossier speichern'}).click();
+  };
+  await importAgain();
+  await page.getByText('E-Mail war bereits im Dossier «Mietvertrag Wohnung» vorhanden.',{exact:true}).waitFor();
+  assert.equal(writes.length,1);
+  const saved=rows.find(r=>r.section==='Beweismittel');
+  // Even with original and follow-up task selected, an archive must stop before either action.
+  saved.archived_at='2026-12-24T07:20:00Z';
+  await importAgain({attachments:true,task:true});
+  await page.getByText('Diese E-Mail ist bereits archiviert. Es wurde nichts wiederhergestellt oder ergänzt.',{exact:true}).waitFor();
+  assert.equal(saved.archived_at,'2026-12-24T07:20:00Z');
+  await dialog.getByRole('button',{name:'Wiederherstellen'}).waitFor();
+  assert.equal(writes.length,1);
+  saved.archived_at=null;
+  saved.fields.title='Bearbeitete E-Mail';
+  await importAgain({attachments:true,task:true});
+  await page.getByText('Diese E-Mail ist bereits vorhanden, aber der Eintrag wurde verändert. Es wurde nichts überschrieben oder ergänzt.',{exact:true}).waitFor();
+  await dialog.getByText('Bearbeitete E-Mail',{exact:true}).first().waitFor();
+  assert.equal(writes.length,1);
+  assert.equal(saved.fields.title,'Bearbeitete E-Mail');
   assert.deepEqual(unexpected,[]);
 });

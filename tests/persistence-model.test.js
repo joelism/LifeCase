@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {exactRecordCreation,recoverableCreation,intakeReplayMatches,intakeReplayMessage,appointmentReplayMatches,scanIdentity,resolveLegacyScanReplay} from '../src/persistence-model.js';
+import {exactRecordCreation,recoverableCreation,intakeReplayMatches,intakeReplayMessage,appointmentReplayMatches,scanIdentity,resolveLegacyScanReplay,importedSourceReplay} from '../src/persistence-model.js';
 const fields={kind:'Termin',title:'Besprechung',date:'2027-01-09',time:'16:00',endTime:'16:30',location:'Büro'};
 const row=(extra={})=>({id:'stable',section:'Kalender',archived_at:null,fields:{...fields},...extra});
 test('committed but lost create acknowledgement is verified by stable ID, never inserted a second time',async()=>{
@@ -52,4 +52,15 @@ test('selected provider identity changes across reconnect and failed lists can r
   assert.equal(providerRefreshNeeded({...failed,now:1000+119999}),false);
   assert.equal(providerRefreshNeeded({...failed,now:1000+120000}),true);
   assert.equal(providerRefreshNeeded({loaded:true,checkedAt:1000,now:1000+120000,foreground:true}),true);
+});
+
+test('manual mail source replay distinguishes exact active import, archive and user edits',()=>{
+  const mail={title:'Testmail',kind:'E-Mail',date:'2026-12-24',source:'Outlook',notes:'Test',externalKey:'mail:case',caseIds:['case']};
+  const existing={id:'mail-record',section:'Beweismittel',archived_at:null,fields:{...mail}};
+  assert.equal(importedSourceReplay(existing,mail),'existing');
+  assert.equal(importedSourceReplay({...existing,fields:{...mail,category:'eigene Notiz'}},mail),'existing');
+  assert.equal(importedSourceReplay({...existing,archived_at:'2026-12-24'},mail),'archived');
+  assert.equal(importedSourceReplay({...existing,fields:{...mail,title:'Bearbeiteter Beleg'}},mail),'changed');
+  assert.equal(importedSourceReplay({...existing,fields:{...mail,caseIds:[]}},mail),'changed');
+  assert.equal(importedSourceReplay({...existing,section:'Kalender'},mail),'changed');
 });

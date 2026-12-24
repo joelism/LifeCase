@@ -2,7 +2,7 @@ import { createClient } from '@supabase/supabase-js';
 import { SUPABASE_KEY, SUPABASE_URL } from './config.js';
 import { BUCKET, MAX_FILE, sha256 } from './model.js';
 import { persistsSession } from './session.js';
-import { recoverableCreation, intakeReplayMatches, intakeReplayMessage } from './persistence-model.js';
+import { recoverableCreation, intakeReplayMatches, intakeReplayMessage, importedSourceReplay } from './persistence-model.js';
 
 export const db = createClient(SUPABASE_URL, SUPABASE_KEY, {
   auth: {
@@ -104,10 +104,16 @@ export async function downloadOriginal(file) {
   downloadBlob(new Blob([data], { type: 'application/octet-stream' }), file.original_name);
 }
 
-export async function saveImportedMail(fields) {
+export async function saveImportedMailOutcome(fields) {
   const result = await db.from('lifecase_records').insert({ section: 'Beweismittel', fields }).select().single();
-  if (result.error?.code !== '23505') return get(result);
-  return get(await db.from('lifecase_records').select('*').eq('fields->>externalKey', fields.externalKey).single());
+  if (result.error?.code !== '23505') return {record:get(result),outcome:'created'};
+  const record = get(await db.from('lifecase_records').select('*').eq('section','Beweismittel')
+    .eq('fields->>externalKey', fields.externalKey).single());
+  return {record,outcome:importedSourceReplay(record,fields)};
+}
+// Existing scan and Drive import consumers keep their row-returning contract.
+export async function saveImportedMail(fields) {
+  return (await saveImportedMailOutcome(fields)).record;
 }
 
 export async function storeImportedOriginal(row, file) {

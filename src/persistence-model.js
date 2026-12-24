@@ -11,6 +11,15 @@ const same = (a,b) => {
 export const exactRecordCreation = (record, section, fields) => !!record && !record.archived_at &&
   record.section === section && same(record.fields,JSON.parse(JSON.stringify(fields)));
 
+// Manual mail re-import may locate an edited or archived dossier record by
+// its original immutable externalKey. A duplicate key is not proof of a fresh save.
+export function importedSourceReplay(record, fields) {
+  if (record?.archived_at) return 'archived';
+  if (record?.section !== 'Beweismittel' || !record.fields) return 'changed';
+  return Object.keys(fields).every(key=>Object.hasOwn(record.fields,key) && same(record.fields[key],fields[key])) ?
+    'existing' : 'changed';
+}
+
 const clock = value => String(value ?? '').trim();
 export const appointmentReplayMatches = (existing, requested) =>
   text(existing.title)===text(requested.title) && clock(existing.date)===clock(requested.date) &&
