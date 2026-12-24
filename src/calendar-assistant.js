@@ -1,6 +1,6 @@
 import { readDates, readTimeRanges } from '../supabase/functions/lifecase-connect/appointment-intake.js';
 import { nameOf, sectionOf, shiftDate, today, value } from './model.js';
-import { calendarInterval, calendarSpacing } from './calendar-conflicts.js';
+import { calendarInterval, calendarSpacing, uniqueSwissInstant } from './calendar-conflicts.js';
 
 const week = ['sonntag', 'montag', 'dienstag', 'mittwoch', 'donnerstag', 'freitag', 'samstag'];
 const relativePattern = /\b(?:heute|morgen|[üu]bermorgen)\b/giu;
@@ -234,10 +234,13 @@ export function duplicateAppointment(entries, draft) {
     germanFold(entry.external?.title ?? (entry.row ? calendarRecordTitle(entry.row) : '')) === germanFold(draft.title));
 }
 
+const reminderPrefix = /^(?:bitte\s+)?erinnere?\s+mich\b(?:\s+daran\b)?\s*[,.:]?\s*/iu;
+export const isReminderCommand = input => reminderPrefix.test(String(input ?? '').trim());
+
 export function interpretTask(input, reference = new Date()) {
   const text = String(input ?? '').trim();
   const explicit = /^(aufgabe|frist|wiedervorlage)\b\s*[:–-]?\s*/i.exec(text);
-  const reminder = /^erinnere? mich(?:\s+daran)?\s*[,.:]?\s*/i.exec(text);
+  const reminder = reminderPrefix.exec(text);
   const byDate = /^bis\s+/i.exec(text);
   const prefix = explicit ?? reminder ?? byDate;
   if (!prefix) return null;
@@ -249,7 +252,7 @@ export function interpretTask(input, reference = new Date()) {
   const times = readClocks(remainder);
   const title = asTitle(hideSpans(remainder, times))
     .replace(/^(?:bis|spätestens|daran|bitte)\b\s*/i, '').replace(/\b(?:bis|spätestens)\s*$/i, '').trim();
-  if (dates.length > 1 || times.length > 1 || (days.length && /\boder\b/i.test(words))) {
+  if (dates.length > 1 || times.length > 1 || (days.length && /\boder\b/i.test(words)) || (reminder && times.some(item => item.endTime))) {
     return { status: 'ambiguous' };
   }
   if (!title) return { status: 'missing_task_title' };
@@ -257,6 +260,16 @@ export function interpretTask(input, reference = new Date()) {
   const time = times[0]?.time || '';
   if (!date && (kind !== 'Aufgabe' || time || reminder || byDate)) return { status: 'missing_task_day' };
   if (date && date < today(reference)) return { status: 'past_task' };
+  // Only a direct, explicitly timed reminder can ever request a device push.
+  // Ordinary timed tasks, deadlines, model outputs and ambiguous clock times
+  // do not acquire the marker.
+  const timed = Boolean(reminder && date && time);
+  if (timed) {
+    if (/\b(?:ca\.?|gegen|ungefähr|etwa|vielleicht|eventuell|irgendwann)\b/iu.test(words)) return { status: 'ambiguous_reminder_time' };
+    const instant = uniqueSwissInstant(date, time);
+    if (instant == null) return { status: 'ambiguous_reminder_time' };
+    if (instant <= reference.getTime()) return { status: 'past_reminder_time' };
+  }
   return { status: 'ready', fields: { title: title[0].toLocaleUpperCase('de-CH') + title.slice(1), kind, date, time,
-    reminderDays: date ? '0' : '', status: 'Offen' } };
+    reminderDays: date ? '0' : '', status: 'Offen', ...(timed ? { timedReminderRequested: true } : {}) } };
 }
