@@ -57,3 +57,16 @@ test('task chat distinguishes undated tasks, due dates and uncertain instruction
   assert.equal(interpretTask('Wiedervorlage morgen oder übermorgen Formular abgeben', thursday).status, 'ambiguous');
   assert.equal(interpretTask('Hab morgen um 15:30 einen Arzttermin', thursday), null);
 });
+
+test('explicit reverse dossier links resolve preparation and never override an explicit alternate or no dossier', () => {
+  const dossier=record('case','Fälle',{title:'Ausbildung',relatedIds:['visit'],documentIds:['doc']});
+  const other=record('other','Fälle',{title:'Wohnen',documentIds:['other-doc']});
+  const visit=record('visit','Kalender',{kind:'Termin',title:'Feedback',date:'2027-01-05',time:'15:00'});
+  const doc=record('doc','Arztzeugnisse',{title:'Rückmeldung'});
+  const otherDoc=record('other-doc','Beweismittel',{title:'Andere Unterlagen'});
+  const rows=[dossier,other,visit,doc,otherDoc];
+  assert.deepEqual(preparationContext(rows,preparationForRow(visit)).caseIds,['case']);
+  assert.deepEqual(preparationContext(rows,preparationForRow(visit)).documents,[doc]);
+  assert.deepEqual(preparationContext(rows,preparationForRow(visit),{fields:{caseIds:['other']}}).documents,[otherDoc]);
+  assert.deepEqual(preparationContext(rows,preparationForRow(visit),{fields:{caseIds:[]}}).documents,[]);
+});
