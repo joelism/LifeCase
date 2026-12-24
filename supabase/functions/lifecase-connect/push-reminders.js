@@ -41,6 +41,23 @@ export async function managePush(service, user, action, values) {
     get(await service.from('lifecase_push_devices').upsert({ user_id: user, ...device }, { onConflict: 'endpoint' }));
     return { subscribed: true };
   }
+  if (action === 'push-timed-status' || action === 'push-timed-enable') {
+    const endpoint = endpointOf(values.endpoint);
+    const owned = () => service.from('lifecase_push_devices').select('id,timed_enabled_at').eq('user_id', user).eq('endpoint', endpoint).maybeSingle();
+    let device = get(await owned());
+    if (action === 'push-timed-enable') {
+      if (typeof values.enabled !== 'boolean') throw new Failure(400, 'Ungültige Erinnerungseinstellung.');
+      if (!device && values.enabled) throw new Failure(409, 'Aktiviere zuerst Benachrichtigungen auf diesem Gerät.');
+      if (device && values.enabled && !device.timed_enabled_at) {
+        get(await service.from('lifecase_push_devices').update({timed_enabled_at:new Date().toISOString()})
+          .eq('user_id',user).eq('id',device.id).is('timed_enabled_at',null));
+      } else if (device && !values.enabled && device.timed_enabled_at) {
+        get(await service.from('lifecase_push_devices').update({timed_enabled_at:null}).eq('user_id',user).eq('id',device.id));
+      }
+      device = get(await owned());
+    }
+    return {subscribed: Boolean(device),enabled: Boolean(device?.timed_enabled_at),activatedAt:device?.timed_enabled_at??null};
+  }
   const endpoint = endpointOf(values.endpoint);
   get(await service.from('lifecase_push_devices').delete().eq('user_id', user).eq('endpoint', endpoint));
   return { subscribed: false };
@@ -132,4 +149,43 @@ export async function deliverReminders(service) {
   const [expiry, briefing] = await Promise.allSettled([deliverExpiries(service), deliverBriefings(service)]);
   return { ...(expiry.status === 'fulfilled' ? expiry.value : { delivered: 0, failures: 1 }),
     ...(briefing.status === 'fulfilled' ? briefing.value : { briefingDelivered: 0, briefingFailures: 1 }) };
+}
+
+// Only explicit new timed reminders on separately activated devices. Keys and the
+// anonymous notification ID are returned only after a fresh transactional check.
+export async function deliverTimedReminders(service, transport = webPush) {
+  const keys = await keysFor(service);
+  if (!keys) return {timedDelivered:0,timedFailures:0};
+  const claims = get(await service.rpc('lifecase_claim_timed_push'));
+  let timedDelivered=0,timedFailures=0;
+  const finish = async (token,outcome) => get(await service.rpc('lifecase_finish_timed_push',{p_token:token,p_outcome:outcome}));
+  for (let offset=0;offset<claims.length;offset+=8) {
+    const outcomes=await Promise.allSettled(claims.slice(offset,offset+8).map(async ({claim_token:token})=>{
+      const confirmed=get(await service.rpc('lifecase_confirm_timed_push',{p_token:token}));
+      if (!confirmed) return false;
+      let valid;
+      try {
+        valid=validSubscription({endpoint:confirmed.endpoint,keys:{p256dh:confirmed.p256dh,auth:confirmed.auth}});
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(confirmed.notificationId??'')) throw new Error('Invalid notification identifier');
+      } catch {
+        await finish(token,'failed'); throw new Error('Invalid timed reminder device');
+      }
+      try {
+        await transport.sendNotification({endpoint:valid.endpoint,keys:{p256dh:valid.p256dh,auth:valid.auth}},
+          JSON.stringify({kind:'timed-reminder',notificationId:confirmed.notificationId}),{TTL:300,timeout:7000,urgency:'normal',
+            vapidDetails:{subject:'https://joelism.github.io/LifeCase/',...keys}});
+      } catch(error) {
+        // A transport timeout has uncertain delivery; do not blindly send again.
+        // Only definite HTTP 429/5xx responses are eligible for the bounded retry.
+        const status=Number(error?.statusCode);
+        await finish(token,status===429||(status>=500&&status<=599)?'retry':'failed');
+        throw new Error('Timed reminder delivery failed');
+      }
+      await finish(token,'sent');
+      return true;
+    }));
+    timedDelivered+=outcomes.filter(r=>r.status==='fulfilled'&&r.value).length;
+    timedFailures+=outcomes.filter(r=>r.status==='rejected').length;
+  }
+  return {timedDelivered,timedFailures};
 }
