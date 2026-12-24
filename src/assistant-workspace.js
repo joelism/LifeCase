@@ -28,6 +28,35 @@ export function makeWorkspace(ctx, add) {
     const action = controls[index]?.action;
     if (action) { clear(); await action(); }
   }
+  // Preselection comes from exact local records; opening a preparation is still
+  // a separate user action and cannot save the proposed event or its documents.
+  function offerPreparations(candidates,epoch,{dossier=null}={}) {
+    if(ctx.epoch()!==epoch)return;
+    clear();
+    if(!candidates.length){
+      add('assistant','Ich finde keinen passenden geplanten LifeCase-Termin'+(dossier?' im Dossier «'+nameOf(dossier)+'»':'')+
+        '. Nenne den Termin genauer oder öffne die Vorbereitung im Wochenplan.','','','LifeCase hat keinen passenden lokalen Termin gefunden.');
+      return;
+    }
+    const shown=candidates.slice(0,8);
+    const label=item=>[showDate(item.date),item.time||'Uhrzeit offen',item.title].join(' · ');
+    const chosen=shown.length===1&&candidates.length===1;
+    const details=chosen&&shown[0].documents.length ? '\nVerknüpfte Unterlagen (bitte selbst prüfen, welche du brauchst):\n' +
+      shown[0].documents.map(row=>nameOf(row)).join('\n') : '';
+    add('assistant',(chosen?'Mögliche Terminvorbereitung:':'Für welchen dieser Termine möchtest du die Vorbereitung öffnen?')+
+      '\n'+shown.map(label).join('\n')+details+(candidates.length>shown.length?'\nWeitere Termine findest du unter «Meine Woche».':''),
+      '','','LifeCase hat lokale Terminvorbereitungen zur Auswahl angezeigt.');
+    controls=shown.map(item=>link('Vorbereiten · '+label(item),async()=>{
+      if(ctx.epoch()!==epoch)return;
+      const current=await findRecord(item.row.id);
+      if(ctx.epoch()!==epoch)return;
+      if(!ctx.canPrepare(current)|| !isActive(current) || ['Abgesagt','Erledigt'].includes(value(current,'status')))
+        throw userError('Der Termin ist inzwischen nicht mehr verfügbar.');
+      // Refresh the displayed record only, never write a record.
+      if(!ctx.rows().some(row=>row.id===current.id&&row.revision===current.revision))ctx.addRecord(current);
+      ctx.prepareAssistantRecord(current);
+    }));
+  }
   async function execute(cmd, request, epoch) {
     const guard = () => { if (ctx.epoch() !== epoch) throw userError('Die Sitzung wurde gewechselt.'); };
     const show = (text, actions = [], model = '') => {
@@ -336,5 +365,5 @@ export function makeWorkspace(ctx, add) {
       } catch(error) { if (form.isConnected && epoch===ctx.epoch()) { saving=false; form.elements.provider.disabled=false; errorAt(form,error); refresh(); } }
     };
   }
-  return { execute, reset, clear, buttons, choose };
+  return { execute, reset, clear, buttons, choose, offerPreparations };
 }
