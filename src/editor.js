@@ -4,7 +4,7 @@ import { uniqueSwissInstant } from './calendar-conflicts.js';
 import { icon } from './icons.js';
 import { button, empty, esc, options, tag } from './ui.js';
 import { dateOf, filesFor, isActive, linksOf, MAX_FILE, nameOf, sectionOf, sections, showDate, showTimestamp, today, value } from './model.js';
-import { archive, downloadOriginal, history, message, saveRecord, uploadOriginal, userError } from './backend.js';
+import { archive, downloadOriginal, history, message, saveRecord, storeImportedOriginal, uploadOriginal, userError } from './backend.js';
 
 const dialog = document.querySelector('#dialog');
 let busy = false;
@@ -103,6 +103,10 @@ async function task(control, callback, onError = error => errorAt(dialog, error)
 export function editRecord(section, row, ctx, initial = {}) {
   const info = sections[section];
   const todayDefault = today();
+  // Keep the same identifier for the lifetime of this create draft. A lost
+  // network acknowledgement must not create a second record on retry.
+  const creationId = row ? undefined : crypto.randomUUID();
+  const creationEpoch = ctx.epoch();
   const legacy = row && legacyChatAppointment(row);
   const proposed = legacy ? { title: legacy.title, location: legacy.location,
     notes: [value(row, 'notes'), 'Ursprünglicher Chat-Titel: ' + legacy.original].filter(Boolean).join('\n\n') } : {};
@@ -134,25 +138,59 @@ export function editRecord(section, row, ctx, initial = {}) {
       return;
     }
     task(form.querySelector('[type="submit"]'), async () => {
-      const epoch = ctx.epoch();
-      const saved = await saveRecord(row?.section || section, fields, row);
+      const epoch = creationEpoch;
+      if (epoch !== ctx.epoch()) return;
+      const saved = await saveRecord(row?.section || section, fields, row, creationId);
       if (epoch !== ctx.epoch()) return;
       ctx.addRecord(saved);
-      let failures = 0;
-      for (const original of originals) {
-        if (epoch !== ctx.epoch()) return;
-        try {
-          const file = await uploadOriginal(saved, original);
-          if (epoch === ctx.epoch()) ctx.addFile(file);
-        } catch {
-          failures++;
-        }
+      await attachSelectedOriginals(saved, originals,ctx,epoch);
+    },error => {
+      if (creationEpoch !== ctx.epoch() || !form.isConnected) return;
+      errorAt(form,error);
+      form.querySelector('[data-retry-existing]')?.remove();
+      if (error?.record?.id) {
+        ctx.addRecord(error.record);
+        const link=document.createElement('button');
+        link.type='button'; link.className='button'; link.dataset.retryExisting='true';
+        link.dataset.open=error.record.id; link.textContent='Vorhandenen Eintrag öffnen';
+        form.querySelector('.form-error')?.after(link);
       }
-      if (epoch !== ctx.epoch()) return;
-      if (failures) await ctx.sync(false);
-      ctx.notify(failures ? 'Eintrag gespeichert. ' + failures + ' Datei-Upload(s) konnten nicht abgeschlossen werden.' : 'Eintrag gespeichert.');
-      openRecord(saved.id, ctx);
     });
+  });
+}
+
+// Keep files selected in memory until the user has a truthful outcome. The record
+// is already saved; retries never repeat its creation/update.
+async function attachSelectedOriginals(saved, originals, ctx, epoch) {
+  const failed=[];
+  for (const original of originals) {
+    if (epoch !== ctx.epoch()) return;
+    try {
+      const file=await storeImportedOriginal(saved, original);
+      if (epoch !== ctx.epoch()) return;
+      if (!file?.uploaded_at) throw userError('Der Datei-Upload konnte nicht bestätigt werden.');
+      ctx.addFile(file);
+    } catch { failed.push(original); }
+  }
+  if (epoch !== ctx.epoch()) return;
+  if (!failed.length) {
+    ctx.notify('Eintrag gespeichert.');
+    openRecord(saved.id,ctx);
+    return;
+  }
+  // Even a failed reservation before any file row was created can be retried
+  // directly. Identical content/name on the same record uses deterministic id.
+  const form=openDialog('Originaldateien noch nicht vollständig gespeichert',
+    '<p>Der Eintrag ist gespeichert. Folgende Datei(en) sind noch nicht bestätigt:</p><ul>'+
+    failed.map(file=>'<li>'+esc(file.name)+'</li>').join('')+'</ul>'+
+    '<p class="hint">Du kannst die offenen Uploads erneut versuchen oder den Eintrag öffnen. Wenn du schliesst, musst du nicht bestätigte Dateien gegebenenfalls erneut auswählen.</p>'+errorBox,
+    button('Eintrag öffnen','open',saved.id,'file')+
+    '<button type="submit" class="button primary">Offene Dateien erneut versuchen</button>',true).querySelector('form');
+  form.addEventListener('submit',event=>{
+    event.preventDefault();
+    if (busy || epoch!==ctx.epoch()) return;
+    task(form.querySelector('[type="submit"]'),()=>attachSelectedOriginals(saved,failed,ctx,epoch),
+      error=>{if(epoch===ctx.epoch() && form.isConnected) errorAt(form,error);});
   });
 }
 
