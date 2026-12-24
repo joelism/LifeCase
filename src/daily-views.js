@@ -77,7 +77,7 @@ export function mailReview(state, accounts) {
     'LifeCase speichert die erkannten Termindaten und bei Bedarf die passende Textstelle.</p>' +
     (ready ? '<form id="daily-rules-form" class="settings-content"><label class="check"><input name="enabled" type="checkbox"' +
       (rules?.enabled ? ' checked' : '') + '> Geplante Mailprüfung aktivieren</label><label class="check"><input name="automatic" type="checkbox"' +
-      (rules?.automatic !== false ? ' checked' : '') + '> Eindeutige Termine direkt im Kalender speichern</label>' +
+      (rules?.automatic !== false ? ' checked' : '') + '> Eindeutige neue Termine direkt speichern (mögliche Änderungen erst prüfen)</label>' +
       '<p class="form-error" role="alert" hidden></p><div class="actions"><button type="submit" class="button primary">' + icon('check', 17) + 'Speichern</button>' +
       (rules?.enabled ? button(state.checking ? 'Prüft …' : 'Jetzt prüfen', 'check-mail', '', 'refresh') : '') + '</div></form>' :
       '<div class="actions">' + button('Outlook oder Gmail verbinden', 'view', 'Verbindungen', 'link', 'primary') + '</div>') +
