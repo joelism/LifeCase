@@ -39,15 +39,16 @@ export function makeDecisionInbox(ctx) {
   }
   function renderMail(entry) {
     const evidence = decisionEvidence(entry.details);
-    const sources = '<div class="decision-grid"><div><strong>Vorgeschlagen</strong><p>' +
+    const sources = '<div class="decision-grid"><div><strong>Neu laut E-Mail</strong><p>' +
       esc(decisionWhen(entry.proposal)) + '</p></div>' +
-      entry.matches.map(e => '<div><strong>' + esc(e.source) + '</strong><p>' + esc(decisionWhen(e)) + '</p></div>').join('') +
+      entry.matches.map(e => '<div><strong>' + esc('Vorhanden · ' + e.source) + '</strong><p>' + esc(e.title + ' · ' + decisionWhen(e) + (e.location ? ' · ' + e.location : '')) + '</p></div>').join('') +
       entry.collisions.map(e => '<div><strong>' + esc(e.source) + '</strong><p>' + esc(e.title + ' · ' + decisionWhen(e)) + '</p></div>').join('') + '</div>';
     const details = sources + (evidence ? '<details class="lc-source-expand"><summary>Textstelle aus der E-Mail</summary><blockquote>' + esc(evidence) + '</blockquote></details>' : '') +
+      (entry.changed ? '<p class="hint">Mögliche Terminänderung. Der bisherige Termin bleibt bis zur Bestätigung unverändert.</p>' : '') +
       (entry.collisions.length ? '<p class="hint">Mögliche Überschneidung</p>' : '') +
       (entry.matches.length > 1 ? '<p>Mehrere bestehende Termine kommen infrage. Wähle den richtigen ausdrücklich.</p>' :
         entry.matches.length === 1 ? '<p>Ein bestehender Termin kommt infrage. LifeCase trägt keinen zweiten ein.</p>' : '');
-    return card(entry.source + ' · Mailvorschlag', entry.title, details, button('Vorschlag und Quelle prüfen', 'decision-mail', entry.id, 'mail', 'primary'), entry.collisions.length ? 'Zeitkonflikt' : entry.matches.length ? 'Abgleichen' : 'Prüfen');
+    return card(entry.source + ' · Mailvorschlag', entry.title, details, button('Vorschlag und Quelle prüfen', 'decision-mail', entry.id, 'mail', 'primary'), entry.changed ? 'Terminänderung' : entry.collisions.length ? 'Zeitkonflikt' : entry.matches.length ? 'Abgleichen' : 'Prüfen');
   }
   function view() {
     const { mail, deferred, collisions } = loadModel();
