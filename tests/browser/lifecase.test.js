@@ -47,6 +47,13 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
     {...baseRecord,id:caseId,section:'Fälle',fields:{title:'Ausbildung'}},
     {...baseRecord,id:'50000000-0000-4000-8000-000000000002',section:'Fälle',fields:{title:'Wohnen'}},
   ];
+  const contextRows=agendaFixture==='context-queries' ? [
+    {...baseRecord,id:'31000000-0000-4000-8000-000000000001',section:'Kalender',
+      fields:{title:'Standortgespräch',kind:'Termin',status:'Offen',date:'2026-12-03',time:'14:00',endTime:'14:30',caseIds:[caseId]}},
+    {...baseRecord,id:'31000000-0000-4000-8000-000000000002',section:'Beweismittel',fields:{title:'Verknüpfte Unterlage DEMO',caseIds:[caseId]}},
+    {...baseRecord,id:'31000000-0000-4000-8000-000000000003',section:'Beweismittel',fields:{title:'Andere Unterlage DEMO',caseIds:[cases[1].id]}},
+    {...baseRecord,id:'31000000-0000-4000-8000-000000000004',section:'Kalender',fields:{title:'Aufgabe ohne Datum DEMO',kind:'Aufgabe',status:'Offen',date:'',caseIds:[caseId]}},
+  ] : [];
   const farFuture=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'}).format(new Date(Date.now()+120*86400000));
   const future = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'})
     .format(new Date(Date.now()+3*86400000));
@@ -82,7 +89,7 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
     if (url.pathname==='/auth/v1/user') return json(route,user);
     if (url.pathname==='/rest/v1/lifecase_records'){
       const single=url.searchParams.has('id');
-      if (agendaFixture==='ai-safety' && ['POST','PATCH'].includes(req.method())) {assistantWrites.push(req.postDataJSON());return json(route,{message:'Unexpected write'},400);}
+      if (['ai-safety','context-queries'].includes(agendaFixture) && ['POST','PATCH'].includes(req.method())) {assistantWrites.push(req.postDataJSON());return json(route,{message:'Unexpected write'},400);}
       if (agendaFixture==='scan' && req.method()==='POST') {
         const incoming=req.postDataJSON();
         const created={...baseRecord,...incoming,id:'60000000-0000-4000-8000-'+String(scanWrites.length+1).padStart(12,'0')};
@@ -97,6 +104,10 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
         }
         assert.equal(url.searchParams.get('revision'),'eq.2');
         row={...row,...req.postDataJSON(),revision:3};return json(route,[row]);
+      }
+      if(agendaFixture==='context-queries'){
+        const all=[row,shift,...tomorrowRows,...cases,...contextRows];
+        return json(route,single?all.find(item=>'eq.'+item.id===url.searchParams.get('id')):all);
       }
       return json(route,single?row:agendaFixture==='scan'?[row,...cases,...scanWrites]:agendaFixture==='shift-conflicts'?[row,...shiftConflicts]:agendaFixture?[row,shift,...(conflict?[doctor]:[]),...tomorrowRows]:[row,...tomorrowRows]);
     }
@@ -690,6 +701,82 @@ test('contradictory generated appointment remains an unsaved corrected review', 
   assert.equal(await f.page.locator('input[name=date]').inputValue(),'2027-01-12');
   assert.equal(await f.page.locator('input[name=time]').inputValue(),'16:00');
   assert.equal(await f.page.locator('input[name=location]').inputValue(),'');
+  assert.deepEqual(f.assistantWrites,[]);
+  assert.deepEqual(f.calendarWrites,[]);
+  assert.deepEqual(f.errors,[]);
+});
+
+
+test('natural indirect question and decision check use existing records; 16 Uhr stays distinct from mail 17 Uhr',async t=>{
+  const f=await fixture(t,false,'conflict');
+  await f.ask('Habe ich heute um 16 Uhr einen Arzttermin?');
+  const page=f.page;
+  const answer=page.getByText(/Um 16:00 Uhr passende Kalendereinträge/).first();
+  await answer.waitFor();
+  const text=await answer.innerText();
+  assert.match(text,/16:00 bis 16:30.*Arzttermin/);
+  assert.doesNotMatch(text,/Bestätigter Termin|Schicht Testfiliale/);
+  await page.getByRole('textbox',{name:'Deine Nachricht'}).fill('Gibt es etwas, das ich noch entscheiden muss?');
+  await page.getByRole('button',{name:'Nachricht senden'}).click();
+  await page.getByText(/Vorhanden: .*16:00.*Neu: .*17:00/).waitFor();
+  assert.deepEqual(f.AI,[]);
+  assert.deepEqual(f.decisionWrites,[]);
+  assert.deepEqual(f.calendarWrites,[]);
+  assert.equal(f.doctor.fields.time,'16:00');
+  assert.deepEqual(f.errors,[]);
+});
+
+test('remaining-day and future-next question handle Swiss midnight and do not invent results',async t=>{
+  const f=await fixture(t,false,'context-queries','confirmed');
+  const page=f.page;
+  await f.ask('Was steht heute noch an?');
+  const bubble=page.getByText(/Heute noch geplant oder offen/).first();
+  await bubble.waitFor();
+  const first=await bubble.innerText();
+  assert.doesNotMatch(first,/Schicht Testfiliale|Bestätigter Termin/);
+  await page.getByRole('textbox',{name:'Deine Nachricht'}).fill('Wann ist mein nächster Termin?');
+  await page.getByRole('button',{name:'Nachricht senden'}).click();
+  const next=page.getByText(/Nächster bekannter Termin bis/).first();
+  await next.waitFor();
+  assert.match(await next.innerText(),/14:00.*Standortgespräch/);
+  await page.getByRole('textbox',{name:'Deine Nachricht'}).fill('Wann arbeite ich morgen?');
+  await page.getByRole('button',{name:'Nachricht senden'}).click();
+  const work=page.getByText(/Deine eingetragenen Arbeitsschichten/).first();
+  await work.waitFor();
+  assert.match(await work.innerText(),/10:30 bis 18:00.*Filiale Morgen/);
+  assert.doesNotMatch(await work.innerText(),/Über Arbeit sprechen|Standortgespräch/);
+  assert.equal(f.AI.length,0);
+  assert.deepEqual(f.assistantWrites,[]);
+  assert.deepEqual(f.calendarWrites,[]);
+  assert.deepEqual(f.errors,[]);
+});
+
+test('preparation and dossier questions show only documented scope and require a separate open action',async t=>{
+  const f=await fixture(t,false,'context-queries','confirmed');
+  const page=f.page;
+  await f.ask('Gibt es offene Aufgaben für Dossier Ausbildung?');
+  await page.getByText(/Aufgabe ohne Datum DEMO · Ohne Datum/).waitFor();
+  await page.getByRole('textbox',{name:'Deine Nachricht'}).fill('Was muss ich für Dossier Ausbildung vorbereiten?');
+  await page.getByRole('button',{name:'Nachricht senden'}).click();
+  const prep=page.getByText(/Mögliche Terminvorbereitung/).first();
+  await prep.waitFor();
+  assert.match(await prep.innerText(),/Standortgespräch/);
+  assert.match(await prep.innerText(),/Verknüpfte Unterlage DEMO/);
+  assert.doesNotMatch(await prep.innerText(),/Andere Unterlage DEMO|Über Arbeit sprechen/);
+  assert.deepEqual(f.assistantWrites,[]);
+  await page.getByRole('button',{name:/Vorbereiten · .*Standortgespräch/}).click();
+  await page.getByRole('heading',{name:'Vorbereitung',exact:true}).waitFor();
+  assert.deepEqual(f.AI,[]);
+  assert.deepEqual(f.assistantWrites,[]);
+  assert.deepEqual(f.calendarWrites,[]);
+  assert.deepEqual(f.errors,[]);
+});
+
+test('indirect dictated information requests are answered locally and not turned into a model write',async t=>{
+  const f=await fixture(t,false,'ai-safety');
+  await f.ask('Kannst du bitte kontrollieren, ob ich morgen um 16 Uhr eine Besprechung eintragen muss?');
+  await f.page.getByText(/Um 16:00 Uhr keinen passenden Termin/).waitFor();
+  assert.deepEqual(f.AI,[]);
   assert.deepEqual(f.assistantWrites,[]);
   assert.deepEqual(f.calendarWrites,[]);
   assert.deepEqual(f.errors,[]);
