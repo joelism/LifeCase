@@ -1,5 +1,6 @@
-import { saveIntakeRecord, saveRecord, userError } from './backend.js';
+import { findRecord, findIntakeRecord, saveIntakeRecordOutcome, saveRecord, userError } from './backend.js';
 import { buildDecisionInbox } from './decision-inbox-model.js';
+import { intakeReplayMatches, intakeReplayMessage } from './persistence-model.js';
 import { closeDialog, errorAt, openDialog } from './editor.js';
 import { isActive, nameOf, sectionOf, showDate, today } from './model.js';
 import { button, esc, options } from './ui.js';
@@ -115,17 +116,29 @@ export function makeDecisionInbox(ctx) {
           return [{title,date,time,endTime,kind:item.kind,status:'Offen',notes:decisionEvidence(item),caseIds,
             relatedIds:[row.id],intakeSource:'Kamera-Scan',intakeKey:'scan-entscheidung:'+row.id+':'+index}];
         });
+        const current=await findRecord(row.id);
+        if (epoch !== ctx.epoch()) return;
+        if (!current || current.archived_at || current.revision!==row.revision || current.fields?.decisionState!=='Fällig')
+          throw userError('Dieser Scan ist inzwischen geändert worden. Aktualisiere und öffne ihn erneut.');
         for (const entry of entries) {
-          const saved = await saveIntakeRecord(entry);
+          const prior=await findIntakeRecord(entry.intakeKey);
+          if (epoch!==ctx.epoch()) return;
+          if (prior && (prior.archived_at || !intakeReplayMatches(prior,entry))) throw userError(intakeReplayMessage(prior));
+        }
+        let savedCount=0, replayCount=0;
+        for (const entry of entries) {
           if (epoch !== ctx.epoch()) return;
-          ctx.addRecord(saved);
+          const outcome=await saveIntakeRecordOutcome(entry);
+          if (epoch !== ctx.epoch()) return;
+          ctx.addRecord(outcome.record);
+          if(outcome.created) savedCount++; else replayCount++;
         }
         const { pendingScan, ...prior } = row.fields;
         const stored = await saveRecord('Beweismittel',{...prior,caseIds,decisionState:'Erledigt'},row);
         if (epoch !== ctx.epoch()) return;
         ctx.addRecord(stored);
         closeDialog();
-        ctx.notify('Scan geprüft; die ausgewählten Angaben wurden übernommen.');
+        ctx.notify(replayCount?'Scan geprüft. '+savedCount+' neu gespeichert, '+replayCount+' bereits vorhanden.':'Scan geprüft; die ausgewählten Angaben wurden übernommen.');
       } catch (error) {
         if (epoch === ctx.epoch() && form.isConnected) errorAt(form,error);
       } finally { if (form.isConnected) submit.disabled = false; }
