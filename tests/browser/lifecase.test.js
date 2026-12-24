@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { resolve,extname } from 'node:path';
 import { chromium,webkit } from 'playwright';
+import { jsPDF } from 'jspdf';
 
 const app='https://joelism.github.io/LifeCase/';
 const account='demo@example.org', userId='10000000-0000-4000-8000-000000000001';
@@ -25,7 +26,9 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
   if (installed) await context.addInitScript(()=>{Object.defineProperty(navigator,'standalone',{value:true});});
   let allowed=false,ready=false,logins=0,refreshes=0,patches=0,confirmScope;
   let row=structuredClone(baseRecord);
-  const assistantWrites=[],writes=[],errors=[],calendarWrites=[],AI=[],briefingCalls=[],scanWrites=[],decisionWrites=[],calendarRequests=[],mailActionWrites=[],mailActionTaskRows=[];
+  let recoveryRow, recoveryFile, lostLookup=true, reservationFails=true; const recoveryIds=[], recoveryFileIds=[];
+  const assistantWrites=[],writes=[],errors=[],calendarWrites=[],AI=[],briefingCalls=[],scanWrites=[],decisionWrites=[],calendarRequests=[],mailActionWrites=[],mailActionTaskRows=[],planPatches=[];
+  const workplanFixture=typeof agendaFixture==='string' && agendaFixture.startsWith('workplan');
   const conflict = typeof agendaFixture === "string" && agendaFixture.startsWith("conflict");
   let proposalPending=true;
   const actionFixture=typeof agendaFixture==='string' && agendaFixture.startsWith('mail-actions');
@@ -60,6 +63,12 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
   const farFuture=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'}).format(new Date(Date.now()+120*86400000));
   const future = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'})
     .format(new Date(Date.now()+3*86400000));
+  const secondFuture=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'}).format(new Date(Date.now()+4*86400000));
+  const planOldId='30000000-0000-4000-8000-000000000091';
+  let planRows=workplanFixture && agendaFixture!=='workplan-mixed' && agendaFixture!=='workplan-split' && agendaFixture!=='workplan-pdf' ? [
+    {...baseRecord,id:planOldId,section:'Kalender',revision:9,fields:{title:'Filiale Demo',kind:'Schicht',status:'Offen',date:future,time:'09:00',endTime:'17:00',location:'Ort Demo',notes:'Bestehende Notiz',...(agendaFixture==='workplan-inactive'?{status:'Abgesagt'}:{}),caseIds:[caseId],personIds:['person-demo'],intakeKey:'old-plan-source'}},
+    {...baseRecord,id:'30000000-0000-4000-8000-000000000092',section:'Kalender',revision:2,fields:{title:'Alter Plan',kind:'Schicht',status:'Offen',date:secondFuture,time:'10:30',endTime:'18:00',intakeKey:'other-plan-source'}},
+  ] : [];
   const actionRow={id:actionId,provider:'microsoft',action_kind:agendaFixture==='mail-actions-undated'?'reply':'submit',
     action_label:agendaFixture==='mail-actions-undated'?'Antwort senden':'Formular einreichen',
     sender_label:'Amt Beispiel',subject:'Lehrvertrag Verlängerung',
@@ -86,7 +95,7 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
     if (url.origin===new URL(app).origin) {
       const name=url.pathname.replace(/^\/LifeCase\/?/,'') || 'index.html';
       if (!/^(index\.html|app\.js|styles\.css|icon-\d+\.png|manifest\.webmanifest|site-assets\/[\w.-]+)$/.test(name)) return route.abort();
-      const contentType={'.js':'text/javascript','.css':'text/css','.html':'text/html','.png':'image/png','.webmanifest':'application/manifest+json'}[extname(name)];
+      const contentType={'.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.html':'text/html','.png':'image/png','.webmanifest':'application/manifest+json'}[extname(name)];
       return route.fulfill({body:await readFile(resolve('dist',name)),contentType});
     }
     if (url.hostname==='login.microsoftonline.com' && url.pathname==='/fixture') {
@@ -100,10 +109,43 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
     if (url.pathname==='/auth/v1/user') return json(route,user);
     if (url.pathname==='/rest/v1/lifecase_records'){
       const single=url.searchParams.has('id');
+      if (agendaFixture==='reliability') {
+        if(req.method()==='POST') {
+          const data=req.postDataJSON(); recoveryIds.push(data.id);
+          if(recoveryRow) return json(route,{code:'23505',message:'Fixture Duplicate'},409);
+          recoveryRow={...baseRecord,...data};
+          return json(route,{message:'Antwort verloren'},400);
+        }
+        if(single && lostLookup){lostLookup=false;return json(route,{message:'Vorübergehend offline'},400);}
+        return json(route,single?(recoveryRow?[recoveryRow]:[]):[row,...(recoveryRow?[recoveryRow]:[])]);
+      }
+
+      if (url.searchParams.has('fields->>intakeKey')) return json(route,scanWrites.filter(item=>'eq.'+item.fields?.intakeKey===url.searchParams.get('fields->>intakeKey')));
       if (['ai-safety','context-queries'].includes(agendaFixture) && ['POST','PATCH'].includes(req.method())) {assistantWrites.push(req.postDataJSON());return json(route,{message:'Unexpected write'},400);}
-      if (agendaFixture==='scan' && req.method()==='POST') {
+      if(workplanFixture){
+        if(req.method()==='POST'){
+          const incoming=req.postDataJSON();
+          const created={...baseRecord,...incoming,id:'60000000-0000-4000-8000-'+String(scanWrites.length+1).padStart(12,'0')};
+          scanWrites.push(created);planRows.push(created);return json(route,created);
+        }
+        if(req.method()==='PATCH'){
+          const patch=req.postDataJSON();planPatches.push({id:url.searchParams.get('id'),revision:url.searchParams.get('revision'),patch});
+          if(agendaFixture==='workplan-stale')return json(route,[]);
+          const found=planRows.find(x=>'eq.'+x.id===url.searchParams.get('id')&&'eq.'+x.revision===url.searchParams.get('revision'));
+          if(!found)return json(route,[]);
+          const next={...found,...patch,revision:found.revision+1};planRows=planRows.map(x=>x.id===next.id?next:x);
+          return json(route,[next]);
+        }
+        const all=[row,...cases,...planRows];
+        return json(route,single?all.find(x=>'eq.'+x.id===url.searchParams.get('id')):all);
+      }
+      if (['scan','stale-intake'].includes(agendaFixture) && req.method()==='POST') {
         const incoming=req.postDataJSON();
         const created={...baseRecord,...incoming,id:'60000000-0000-4000-8000-'+String(scanWrites.length+1).padStart(12,'0')};
+        if(agendaFixture==='stale-intake') {
+          scanWrites.push({...created,fields:{...created.fields,time:'17:00'}});
+          return json(route,{code:'23505',message:'Fixture intake conflict'},409);
+        }
         scanWrites.push(created);
         return json(route,created);
       }
@@ -126,6 +168,20 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
       }
       return json(route,single?row:agendaFixture==='scan'?[row,...cases,...scanWrites]:agendaFixture==='shift-conflicts'?[row,...shiftConflicts]:agendaFixture?[row,shift,...(conflict?[doctor]:[]),...tomorrowRows]:[row,...tomorrowRows]);
     }
+    if(agendaFixture==='reliability' && url.pathname.endsWith('/lifecase_files')) {
+      if(req.method()==='POST') {
+        const d=req.postDataJSON(); recoveryFileIds.push(d.id);
+        if(reservationFails){reservationFails=false;return json(route,{message:'Vorübergehend offline'},400);}
+        recoveryFile={...d,path:userId+'/'+d.id,uploaded_at:null,reserved_at:new Date().toISOString()};
+        return json(route,recoveryFile);
+      }
+      if(req.method()==='PATCH'){
+        recoveryFile={...recoveryFile,...req.postDataJSON()};
+        return json(route,[recoveryFile]);
+      }
+      return json(route,recoveryFile?[recoveryFile]:[]);
+    }
+    if(agendaFixture==='reliability' && url.pathname.startsWith('/storage/v1/object/')) return json(route,{Key:'lifecase-private/'+recoveryFile.path});
     if (url.pathname.endsWith('/lifecase_mail_actions') && actionFixture) {
       if (agendaFixture==='mail-actions-auth') return json(route,{code:'42501',message:'insufficient privilege'},403);
       return json(route,actionPending?[actionRow]:[]);
@@ -207,7 +263,7 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
     await page.getByRole('textbox',{name:'Deine Nachricht'}).fill(text);
     await page.getByRole('button',{name:'Nachricht senden'}).click();
   };
-  return {page,context,assistantWrites,writes,errors,calendarWrites,decisionWrites,calendarRequests,mailActionWrites,mailActionTaskRows,farFuture,get doctor(){return doctor;},AI,briefingCalls,scanWrites,caseId,future,ask,get row(){return row;},get logins(){return logins;},get refreshes(){return refreshes;},get patches(){return patches;},
+  return {page,context,recoveryIds,recoveryFileIds,get recoveryRow(){return recoveryRow;},get recoveryFile(){return recoveryFile;},assistantWrites,writes,errors,calendarWrites,planPatches,planOldId,secondFuture,decisionWrites,calendarRequests,mailActionWrites,mailActionTaskRows,farFuture,get doctor(){return doctor;},AI,briefingCalls,scanWrites,caseId,future,ask,get row(){return row;},get logins(){return logins;},get refreshes(){return refreshes;},get patches(){return patches;},
     grant:()=>{assert.equal(ready,true);assert.equal(confirmScope.separateWindow,true);allowed=true;}};
 }
 test('shared iPhone-sized browser tab keeps its draft and login through provider consent',async t=>{
@@ -913,4 +969,149 @@ test('marking the requested action as already completed consumes only the sugges
   assert.deepEqual(f.mailActionTaskRows,[]);
   await f.page.getByText('Bestätigung DEMO').waitFor();
   assert.deepEqual(f.writes,[]);
+});
+
+test('mobile editor recovers uncertain creation without duplicate, retains selected original on failed reservation',async t=>{
+  const f=await fixture(t,false,'reliability');
+  const page=f.page;
+  await page.getByRole('button',{name:'Erfassen',exact:true}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'Aufgabe',exact:true}).click();
+  const form=page.locator('dialog form');
+  await form.locator('[name=title]').fill('Testaufgabe mit Original');
+  await form.locator('[name=originals]').setInputFiles({name:'fixture.txt',mimeType:'text/plain',buffer:Buffer.from('Synthetic evidence')});
+  await form.getByRole('button',{name:'Speichern',exact:true}).click();
+  await form.locator('.form-error:visible').waitFor();
+  assert.equal(await form.locator('[name=title]').inputValue(),'Testaufgabe mit Original');
+  await form.getByRole('button',{name:'Speichern',exact:true}).click();
+  await page.getByRole('heading',{name:'Originaldateien noch nicht vollständig gespeichert'}).waitFor();
+  await page.getByText('fixture.txt',{exact:true}).waitFor();
+  assert.equal(f.recoveryIds.length,2);
+  assert.equal(f.recoveryIds[0],f.recoveryIds[1]);
+  await page.getByRole('button',{name:'Offene Dateien erneut versuchen'}).click();
+  await page.getByText('Eintrag gespeichert.',{exact:true}).waitFor();
+  assert.equal(f.recoveryIds.length,2);
+  assert.equal(f.recoveryFileIds.length,2);
+  assert.equal(f.recoveryFileIds[0],f.recoveryFileIds[1]);
+  assert.ok(f.recoveryFile.uploaded_at);
+  assert.deepEqual(f.errors,[]);
+});
+
+test('stale quick-capture intake reports the actual moved appointment, never claims it was saved at the old time',async t=>{
+  const f=await fixture(t,false,'stale-intake');
+  const page=f.page;
+  await page.getByRole('button',{name:'Erfassen',exact:true}).click();
+  await page.locator('[data-capture-kind="Termin"]').click();
+  await page.getByRole('textbox',{name:'Termin in einem Satz'}).fill('Morgen um 15:30 Kontrolltermin');
+  await page.getByRole('button',{name:'Termin speichern',exact:true}).click();
+  await page.getByRole('heading',{name:'Vorhandenen Termin prüfen'}).waitFor();
+  await page.getByText(/17:00.*nichts wurde überschrieben/).waitFor();
+  assert.equal(await page.getByRole('heading',{name:'Termin erfasst'}).count(),0);
+  await page.getByRole('button',{name:'Termin öffnen'}).waitFor();
+  assert.equal(f.scanWrites.length,1);
+  assert.equal(f.scanWrites[0].fields.time,'17:00');
+  assert.deepEqual(f.errors,[]);
+});
+
+async function planInput(f,text) {
+  await f.page.getByRole('button',{name:'Mehr',exact:true}).click();
+  await f.page.locator('[data-view="Scannen"]:visible').first().click();
+  await f.page.getByRole('button',{name:'Arbeitsplan hochladen',exact:true}).click();
+  if(text)await f.page.getByLabel('Text einfügen').fill(text);
+}
+test('workplan replacement explicitly selects one exact local shift revision and skips identical old-source shift',async t=>{
+  const f=await fixture(t,false,'workplan-update');
+  await planInput(f,'Mein Arbeitsplan\n'+f.future+' 10:00–18:00\n'+f.secondFuture+' 10:30–18:00');
+  await f.page.getByRole('button',{name:'Schichten erkennen und übernehmen'}).click();
+  await f.page.getByRole('heading',{name:'Schichten prüfen'}).waitFor();
+  assert.equal(await f.page.locator('[name=planAction]').inputValue(),'');
+  await f.page.getByText(/Wird nicht erneut angelegt/).waitFor();
+  assert.deepEqual(f.scanWrites,[]);assert.deepEqual(f.planPatches,[]);
+  await f.page.locator('[name=planAction]').selectOption('replace:'+f.planOldId);
+  await f.page.getByRole('button',{name:'In LifeCase speichern'}).click();
+  await f.page.getByText(/1 aktualisierte Schicht · 1 bereits vorhanden/).waitFor();
+  assert.deepEqual(f.scanWrites,[]);assert.equal(f.planPatches.length,1);
+  const {id,revision,patch}=f.planPatches[0];assert.equal(id,'eq.'+f.planOldId);assert.equal(revision,'eq.9');
+  assert.equal(patch.fields.time,'10:00');assert.equal(patch.fields.endTime,'18:00');
+  assert.equal(patch.fields.title,'Filiale Demo');assert.equal(patch.fields.location,'Ort Demo');assert.match(patch.fields.notes,/Bestehende Notiz/);
+  assert.deepEqual(patch.fields.caseIds,[f.caseId]);assert.deepEqual(patch.fields.personIds,['person-demo']);
+});
+test('workplan explicit separate shift creates one stable slot, and stale replacement never falls back to insert',async t=>{
+  const f=await fixture(t,false,'workplan-separate');
+  await planInput(f,'Mein Arbeitsplan\n'+f.future+' 18:00–20:00');
+  await f.page.getByRole('button',{name:'Schichten erkennen und übernehmen'}).click();
+  await f.page.getByRole('heading',{name:'Schichten prüfen'}).waitFor();
+  await f.page.locator('[name=planAction]').selectOption('separate');
+  await f.page.getByRole('button',{name:'In LifeCase speichern'}).click();
+  await f.page.getByText('Ein Eintrag wurde im Kalender gespeichert.').waitFor();
+  assert.equal(f.scanWrites.length,1);assert.match(f.scanWrites[0].fields.intakeKey,/^plan-v2:/);assert.deepEqual(f.planPatches,[]);
+  const stale=await fixture(t,false,'workplan-stale');
+  await planInput(stale,'Mein Arbeitsplan\n'+stale.future+' 10:00–18:00');
+  await stale.page.getByRole('button',{name:'Schichten erkennen und übernehmen'}).click();
+  await stale.page.getByRole('heading',{name:'Schichten prüfen'}).waitFor();
+  await stale.page.locator('[name=planAction]').selectOption('replace:'+stale.planOldId);
+  await stale.page.getByRole('button',{name:'In LifeCase speichern'}).click();
+  await stale.page.getByText(/anderen Gerät geändert/).waitFor();
+  assert.deepEqual(stale.scanWrites,[]);assert.equal(stale.planPatches.length,1);
+});
+test('workplan review separates meeting and pause and omits cancelled/free rows before any calendar writes',async t=>{
+  const f=await fixture(t,false,'workplan-mixed');
+  await planInput(f,'Mein Arbeitsplan\n'+f.future+' 10:30–18:00 Pause 12:00–13:00\n'+f.secondFuture+' Gespräch 15:00–16:00\n'+f.farFuture+' frei (09:00–18:00)');
+  await f.page.getByRole('button',{name:'Schichten erkennen und übernehmen'}).click();
+  await f.page.getByRole('heading',{name:'Schichten prüfen'}).waitFor();
+  assert.deepEqual(f.scanWrites,[]);await f.page.getByText(/Freier, abgesagter/).waitFor();
+  assert.deepEqual(await f.page.locator('#scan-rows > fieldset').evaluateAll(nodes=>nodes.map(node=>node.dataset.scanKind)),['Schicht','Pause','Termin']);
+  await f.page.getByLabel('Filiale / Ort der Schichten').fill('Filiale DEMO');
+  const meeting=f.page.locator('#scan-rows > fieldset').nth(2);
+  await meeting.getByLabel('Ort des Termins (optional)').fill('Besprechungsraum DEMO');
+  await meeting.getByLabel('Art des Eintrags').selectOption('Pause');
+  await meeting.getByLabel('Art des Eintrags').selectOption('Termin');
+  await f.page.getByRole('button',{name:'In LifeCase speichern'}).click();
+  await f.page.getByText(/3 neue Einträge/).waitFor();
+  assert.deepEqual(f.scanWrites.map(row=>row.fields.kind),['Schicht','Pause','Termin']);
+  assert.deepEqual(f.scanWrites.map(row=>row.fields.location),['Filiale DEMO','Filiale DEMO','Besprechungsraum DEMO']);
+});
+test('reviewed split workplan shows correct lunch and different-source replay does not duplicate either segment',async t=>{
+  const f=await fixture(t,false,'workplan-split');
+  await planInput(f,'Mein Arbeitsplan\n'+f.future+' 10:30–12:00 / 13:00–18:00');
+  await f.page.getByRole('button',{name:'Schichten erkennen und übernehmen'}).click();
+  await f.page.getByRole('heading',{name:'Schichten prüfen'}).waitFor();
+  await f.page.getByText(/Mittagspause 12:00–13:00/).waitFor();
+  assert.deepEqual(f.scanWrites,[]);
+  await f.page.getByRole('button',{name:'In LifeCase speichern'}).click();
+  await f.page.getByText(/2 neue Einträge/).waitFor();
+  assert.equal(f.scanWrites.length,2);
+  await planInput(f,'Mein Arbeitsplan\n'+f.future+' 10:30–12:00 und 13:00–18:00');
+  await f.page.getByRole('button',{name:'Schichten erkennen und übernehmen'}).click();
+  await f.page.getByRole('heading',{name:'Schichten prüfen'}).waitFor();
+  assert.equal(await f.page.getByText(/Wird nicht erneut angelegt/).count(),2);
+  await f.page.getByRole('button',{name:'In LifeCase speichern'}).click();
+  await f.page.getByText(/2 bereits vorhanden/).waitFor();
+  assert.equal(f.scanWrites.length,2);
+});
+test('text PDF workplan is read locally and always reviewed before saving',async t=>{
+  const f=await fixture(t,false,'workplan-pdf');
+  await planInput(f,'');
+  const pdf=new jsPDF();pdf.text('Mein Arbeitsplan',20,20);pdf.text(f.future+' 10:30-18:00',20,35);
+  await f.page.locator('dialog [name=image]').setInputFiles({name:'Arbeitsplan.pdf',mimeType:'application/pdf',buffer:Buffer.from(pdf.output('arraybuffer'))});
+  await f.page.getByRole('button',{name:'Schichten erkennen und übernehmen'}).click();
+  await f.page.getByRole('heading',{name:'Schichten prüfen'}).waitFor();
+  await f.page.getByText(/PDF-Text kann bei Tabellen Spalten verschieben/).waitFor();
+  assert.deepEqual(f.scanWrites,[]);
+  assert.equal(await f.page.locator('#scan-rows [name=time]').inputValue(),'10:30');
+  await f.page.locator('[name=keepOriginal]').uncheck();
+  await f.page.getByRole('button',{name:'In LifeCase speichern'}).click();
+  await f.page.getByText('Ein Eintrag wurde im Kalender gespeichert.').waitFor();
+  assert.equal(f.scanWrites.length,1);assert.equal(f.scanWrites[0].fields.kind,'Schicht');
+});
+
+test('an exact cancelled old-source plan slot remains unchanged after review',async t=>{
+  const f=await fixture(t,false,'workplan-inactive');
+  await planInput(f,'Mein Arbeitsplan\n'+f.future+' 09:00–17:00');
+  await f.page.getByRole('button',{name:'Schichten erkennen und übernehmen'}).click();
+  await f.page.getByRole('heading',{name:'Schichten prüfen'}).waitFor();
+  await f.page.getByText(/archiviert, abgesagt oder nicht mehr offen/).waitFor();
+  assert.deepEqual(f.scanWrites,[]);assert.deepEqual(f.planPatches,[]);
+  await f.page.getByRole('button',{name:'In LifeCase speichern'}).click();
+  await f.page.getByText(/1 nicht offener Eintrag unverändert/).waitFor();
+  assert.deepEqual(f.scanWrites,[]);assert.deepEqual(f.planPatches,[]);
 });
