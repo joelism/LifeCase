@@ -44,7 +44,9 @@ export function renderWeek(plan, state, allRows, connected) {
     const action = item.shifts ? 'workday' : row ? 'open' : 'external-open';
     const key = row ? row.id : eventKey(item.external);
     const isTask = row && isOpenTask(row);
-    const timeline = item.time ? [item.time,item.endTime].filter(Boolean).join('–') : '';
+    const timeline = item.continuation ? 'Seit ' + showDate(item.continuation.fromDate) + ', ' + item.continuation.fromTime +
+      (item.continuation.until ? ' bis ' + item.continuation.until : '') :
+      item.time ? [item.time,item.endTime].filter(Boolean).join('–') : '';
     const kind = item.external ? providers[item.external.provider]?.calendar || 'Kalender' : item.kind;
     const info = [showDay && item.date ? showDate(item.date) : '', timeline, kind].filter(Boolean).join(' · ');
     const check = isTask ? '<button type="button" class="planner-check" data-planner-done="' + esc(row.id) + '" aria-label="' +
