@@ -1,12 +1,13 @@
-import { archive, findRecord, message, saveRecord, userError } from './backend.js';
+import { archive, findRecord, message, records, saveRecord, userError } from './backend.js';
 import { calendarRecordTitle } from './calendar-assistant.js';
 import { providers } from './connected-model.js';
 import { lunchLabel } from './workday.js';
-import { meetingContext, meetingDraft, validMeetingDate } from './meeting-review.js';
+import { linkedMeetingTasks, matchingMeetingTasks, meetingContext, meetingDraft, meetingTaskIdentity, validMeetingDate } from './meeting-review.js';
 import { meetingProtocolId, persistMeetingReview } from './meeting-save.js';
 import { closeDialog, editRecord, errorAt, openDialog } from './editor.js';
 import { icon } from './icons.js';
 import { CH_ZONE, isActive, nameOf, sectionOf, shiftDate, showDate, today, value } from './model.js';
+import { preparationCases } from './preparation-links.js';
 import { followUpDefaults, isOpenTask, isPlanningTask, preparationContext, preparationForRow, preparationSource, weekPlan } from './planning.js';
 import { button, empty, esc, jump, options, tag } from './ui.js';
 import { heading } from './views.js';
@@ -129,14 +130,16 @@ export function makePlanner(ctx) {
       ctx.notify('Dieses Gespräch ist nicht mehr aktiv.'); return;
     }
     const caseOptions = ctx.rows().filter(row=>sectionOf(row)==='Fälle' && isActive(row));
-    const selected = caseId ?? previous?.fields?.caseIds?.[0] ?? source.row?.fields?.caseIds?.[0] ?? '';
+    const linked = preparationCases(ctx.rows(),source,previous);
+    const selected = caseId ?? (linked.length===1 ? linked[0].id : linked.length>1 ? '__choose__' : '');
+    const existingTasks=linkedMeetingTasks(ctx.rows(),id);
     let draft = previous ? {notes:value(previous,'notes'), agreements:value(previous,'agreements'),tasks:[]} : null;
     const body = '<div class="prep-subtitle"><strong>' + esc(source.title) + '</strong><p>' + esc(showDate(source.date)) +
       '</p></div><div class="form-grid"><label class="input-wrap wide">Notizen zum Gespräch<textarea name="raw" rows="5" maxlength="12000" placeholder="Notizen: Was wurde besprochen?\nVereinbarung: Was steht fest?\nAufgabe: Wer erledigt was bis wann?"></textarea>' +
       '<span class="hint">Du kannst hier schreiben oder über die Mikrofontaste deiner Tastatur diktieren. LifeCase nimmt selbst nichts auf.</span></label>' +
       '<div class="actions wide">' + button('Entwurf erstellen','meeting-draft','','tasks') + '</div>' +
       '<label class="input-wrap wide">Dossier<select name="caseId">' +
-      options([['','Kein Dossier'],...caseOptions.map(row=>[row.id,nameOf(row)])],selected) +
+      options([...(selected==='__choose__'?[['__choose__','Bitte Dossier auswählen']]:[]),['','Kein Dossier'],...caseOptions.map(row=>[row.id,nameOf(row)])],selected) +
       '</select></label><div id="meeting-review-body" class="wide"></div>' +
       '<p class="form-error wide" role="alert" hidden></p></div>';
     const footer = button('Schliessen','close') + '<button type="submit" class="button primary" name="saveMeeting">' +
@@ -152,6 +155,8 @@ export function makePlanner(ctx) {
       review.innerHTML = !draft ? '<p class="hint">Der Entwurf wird erst beim Speichern übernommen.</p>' :
         '<div class="form-grid">' + field('protocolNotes','Gesprächsprotokoll',draft.notes) +
         field('agreements','Vereinbarungen',draft.agreements) + '</div><fieldset class="links-control"><legend>Aufgaben zur Prüfung</legend>' +
+        (existingTasks.length ? '<p class="hint">Bereits mit diesem Gespräch verknüpfte Aufgaben:</p><ul>' +
+          existingTasks.map(item=>'<li>'+button(nameOf(item),'open',item.id,'tasks')+' · '+esc(value(item,'date')?showDate(value(item,'date')):'Ohne Datum')+' · '+esc(value(item,'status')||'Offen')+'</li>').join('')+'</ul>' : '') +
         '<div data-meeting-tasks></div><button type="button" class="button" data-meeting-task-add>' +
         icon('plus',17) + 'Aufgabe ergänzen</button></fieldset>';
       draft?.tasks.forEach(addTask);
@@ -163,11 +168,25 @@ export function makePlanner(ctx) {
       row.className = 'form-grid';
       row.dataset.meetingTask = '';
       row.dataset.evidence = task.source || '';
-      row.innerHTML = '<label class="check wide"><input type="checkbox" name="meetingTaskSelected" checked> Aufgabe übernehmen</label>' +
+      row.innerHTML = '<label class="check wide"><input type="checkbox" name="meetingTaskSelected"'+(task.selected===false?'':' checked')+'> Aufgabe übernehmen</label>' +
         '<label class="input-wrap">Aufgabe<input name="meetingTaskTitle" maxlength="180" value="' + esc(task.title || '') + '"></label>' +
         '<label class="input-wrap">Frist (optional)<input type="date" name="meetingTaskDate" value="' + esc(task.due || '') + '"></label>' +
         (task.source ? '<p class="hint wide">Aus deiner Notiz: «' + esc(task.source) + '»</p>' : '') +
-        (task.dateQuestion ? '<p class="hint wide">Die Frist ist nicht eindeutig. Ergänze das konkrete Datum oder lasse es frei.</p>' : '');
+        (task.dateQuestion ? '<p class="hint wide">Die Frist ist nicht eindeutig. Ergänze das konkrete Datum oder lasse es frei.</p>' : '') +
+        (task.reviewReason ? '<p class="hint wide">'+esc(task.reviewReason)+'</p>' : '')+
+        '<div class="wide" data-meeting-duplicate></div>';
+      const checkMatch=()=>{
+        const matches=matchingMeetingTasks(existingTasks,id,row.querySelector('[name=meetingTaskTitle]').value,row.querySelector('[name=meetingTaskDate]').value);
+        const panel=row.querySelector('[data-meeting-duplicate]');
+        panel.innerHTML=matches.length?'<p class="hint">Eine gleichnamige Aufgabe besteht bereits: '+esc(matches.map(x=>value(x.row,'date')?showDate(value(x.row,'date')):'Ohne Datum').join(', '))+
+          '. Bestehende Aufgaben werden nicht geändert.</p>'+
+          (matches.some(x=>x.sameDate)?'<p class="hint">Die unveränderte Aufgabe wird nicht erneut gespeichert.</p>':
+          '<label class="check"><input type="checkbox" name="meetingTaskDistinct"> Ich möchte ausdrücklich eine zusätzliche Aufgabe erstellen.</label>'):'';
+        if(matches.length)row.querySelector('[name=meetingTaskSelected]').checked=false;
+      };
+      row.querySelector('[name=meetingTaskTitle]').addEventListener('input',checkMatch);
+      row.querySelector('[name=meetingTaskDate]').addEventListener('change',checkMatch);
+      checkMatch();
       rows.append(row);
     }
     renderDraft();
@@ -202,16 +221,33 @@ export function makePlanner(ctx) {
           const title = row.querySelector('[name=meetingTaskTitle]').value.trim();
           const date = row.querySelector('[name=meetingTaskDate]').value;
           if (!title || (date && !validMeetingDate(date))) throw userError('Prüfe Titel und Frist der ausgewählten Aufgaben.');
-          return {title,date,evidence:row.dataset.evidence};
+          return {title,date,evidence:row.dataset.evidence,distinct:!!row.querySelector('[name=meetingTaskDistinct]')?.checked};
+        });
+        // Recheck owner-scoped current records; do not rely on a stale preview.
+        // An exact duplicate is skipped; a changed deadline requires additional consent.
+        const datesByAction=new Map();
+        for(const task of tasks){
+          const key=meetingTaskIdentity(task.title);
+          if(datesByAction.has(key)&&datesByAction.get(key)!==task.date)
+            throw userError('Eine Aufgabe hat zwei verschiedene Fristen. Wähle eine aus oder benenne die getrennten Aufgaben genauer.');
+          datesByAction.set(key,task.date);
+        }
+        editable = [...form.querySelectorAll('input, textarea, select, button')].filter(el=>!el.disabled);
+        editable.forEach(el=>{ el.disabled = true; });
+        const latest = tasks.length ? await records() : [];
+        if (epoch !== ctx.epoch() || !form.isConnected) return;
+        const checkedTasks=tasks.filter(task=>{
+          const matches=matchingMeetingTasks(latest,id,task.title,task.date);
+          if(matches.some(x=>x.sameDate))return false;
+          if(matches.length&&!task.distinct)throw userError('Eine gleichnamige Aufgabe besteht bereits mit anderer Frist. Öffne die Nachbereitung erneut oder bestätige ausdrücklich eine zusätzliche Aufgabe.');
+          return true;
         });
         const base = previous?.fields ?? {};
         const fields = { ...base, title:source.title, date:source.date, time:source.time || '', notes, agreements,
           status:'Durchgeführt', caseIds:caseId ? [caseId] : [], meetingSourceKey:source.key,
           relatedIds:source.row && source.row.id !== id ? [...new Set([...(base.relatedIds ?? []),source.row.id])] : base.relatedIds ?? [],
         };
-        editable = [...form.querySelectorAll('input, textarea, select, button')].filter(el=>!el.disabled);
-        editable.forEach(el=>{ el.disabled = true; });
-        const outcome = await persistMeetingReview(ctx,epoch,source,id,previous?.revision,fields,tasks);
+        const outcome = await persistMeetingReview(ctx,epoch,source,id,previous?.revision,fields,checkedTasks);
         if (epoch !== ctx.epoch() || !outcome) return;
         if (form.isConnected) closeDialog();
         ctx.notify('Protokoll gespeichert.' + (outcome.saved ? ' Aufgaben übernommen: ' + outcome.saved + '.' : ''));
@@ -230,14 +266,15 @@ export function makePlanner(ctx) {
     if (!source) return;
     const rows = ctx.rows();
     const prior = existing ?? rows.find(row => sectionOf(row) === 'Vorbereitung' && value(row, 'subjectKey') === source.key);
-    const activeSource = prior ? {...source,row:source.row ? {...source.row,fields:{...source.row.fields,caseIds:[]}} : null} : source;
+    const activeSource = source;
     const linkedCases = preparationContext(rows, activeSource, prior);
     const caseOptions = rows.filter(row => sectionOf(row) === 'Fälle' && (isActive(row) || linkedCases.caseIds.includes(row.id)));
     const positions = '<div id="prepare-checklist"></div><button type="button" class="button" data-prep-add>' + icon('plus', 17) + 'Punkt hinzufügen</button>';
     const recordLink = source.row ? button('Termin öffnen', 'open', source.row.id, 'calendar') : '';
     const documents = (context = linkedCases) => context.documents.length ?
       '<div class="chips">' + context.documents.map(row => '<button type="button" class="chip" data-open="' +
-        esc(row.id) + '">' + esc(nameOf(row)) + '</button>').join('') + '</div>' :
+        esc(row.id) + '">' + esc(nameOf(row)) + '</button>').join('') + '</div>'+
+        (context.documentCount>context.documents.length?'<p class="hint">Weitere '+esc(context.documentCount-context.documents.length)+' verknüpfte Unterlagen im Dossier.</p>':'') :
       '<p class="hint">Im verknüpften Dossier sind keine passenden Unterlagen abgelegt.</p>';
     const snapshot = (selectedSource = source, prep = prior) => {
       const summary = meetingContext(ctx.rows(), selectedSource, prep);
@@ -258,7 +295,7 @@ export function makePlanner(ctx) {
       '<label class="input-wrap wide">Fragen und Stichpunkte<textarea name="notes" rows="4" maxlength="12000" placeholder="Was möchtest du besprechen?">' +
       esc(prior?.fields?.notes || '') + '</textarea></label><fieldset class="links-control wide"><legend>Mitnehmen oder vorher erledigen</legend>' +
       positions + '</fieldset><label class="input-wrap">Dossier<select name="caseId">' +
-      options([['', 'Kein Dossier'], ...caseOptions.map(row => [row.id, nameOf(row)])], linkedCases.caseIds[0] || '') +
+      options([...(linkedCases.caseIds.length>1?[['__choose__','Bitte Dossier auswählen']]:[]),['', 'Kein Dossier'], ...caseOptions.map(row => [row.id, nameOf(row)])], linkedCases.caseIds.length>1?'__choose__':linkedCases.caseIds[0] || '') +
       '</select></label><label class="input-wrap">Status<select name="status">' +
       options(['Offen','Bereit'], prior?.fields?.status || 'Offen') +
       '</select></label><section class="wide"><h3 class="subheading">Letzter Stand im Dossier</h3><div id="prep-context">' +
@@ -284,14 +321,16 @@ export function makePlanner(ctx) {
       const control = event.target.closest('button');
       if (control?.hasAttribute('data-prep-add')) add({}, true);
       if (control?.hasAttribute('data-prep-remove')) control.closest('.prep-item').remove();
-      if (control?.hasAttribute('data-prep-review')) openMeeting(source,form.elements.caseId.value).catch(error=>ctx.notify(message(error)));
+      if (control?.hasAttribute('data-prep-review')) {
+        if(form.elements.caseId.value==='__choose__')return errorAt(form,userError('Wähle das passende Dossier oder «Kein Dossier».'));
+        openMeeting(source,form.elements.caseId.value).catch(error=>ctx.notify(message(error)));
+      }
     });
     form.elements.caseId.addEventListener('change', () => {
       const caseId = form.elements.caseId.value;
-      const selected = { fields: { caseIds: caseId ? [caseId] : [] } };
-      const effective = {...source, row: source.row ? {...source.row,fields:{...source.row.fields,caseIds:[]}} : null};
-      form.querySelector('#prep-documents').innerHTML = documents(preparationContext(ctx.rows(), effective, selected));
-      form.querySelector('#prep-context').innerHTML = snapshot(effective,selected);
+      const selected = caseId==='__choose__' ? null : { fields: { caseIds: caseId ? [caseId] : [] } };
+      form.querySelector('#prep-documents').innerHTML = documents(preparationContext(ctx.rows(), source, selected));
+      form.querySelector('#prep-context').innerHTML = snapshot(source,selected);
     });
     form.addEventListener('submit', async event => {
       event.preventDefault();
@@ -306,6 +345,8 @@ export function makePlanner(ctx) {
           done: line.querySelector('input[type="checkbox"]').checked,
         })).filter(item => item.title);
         const caseId = data.get('caseId');
+        if(caseId && !ctx.rows().some(row=>row.id===caseId && isActive(row) && sectionOf(row)==='Fälle'))
+          throw userError('Wähle ein verfügbares Dossier oder «Kein Dossier».');
         const fields = { ...prior?.fields, title: source.title, subjectKey: source.key, source: source.source, date: source.date, time: source.time,
           notes: String(data.get('notes') ?? '').trim(), status: data.get('status') === 'Bereit' ? 'Bereit' : 'Offen',
           caseIds: caseId ? [caseId] : [], relatedIds: source.row && source.row.id !== prior?.id ? [source.row.id] : prior?.fields?.relatedIds ?? [], items };
@@ -393,5 +434,9 @@ export function makePlanner(ctx) {
     return true;
   }
   function view(rows, connected) { return renderWeek(weekPlan(rows, connected.events, state.start), state, rows, connected); }
-  return { state, reset, activate, click, view, openSaved };
+  function openExternal(event) {
+    const source=preparationSource({external:event,kind:'Termin'});
+    if(source)openPreparation(source);
+  }
+  return { state, reset, activate, click, view, openSaved, openExternal };
 }
