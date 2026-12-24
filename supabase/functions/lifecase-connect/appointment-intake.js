@@ -134,10 +134,61 @@ export function currentMailText(body) {
   const quote = lines.findIndex(line => /^\s*(?:>{1,}|_{5,}|[- ]{3,}(?:original (?:message|nachricht)|weitergeleitete nachricht)|on .+wrote:|am .+schrieb\b.*:)\s*/i.test(line));
   return lines.slice(0, quote < 0 ? lines.length : quote).map(line => line.trim()).filter(Boolean);
 }
-const locationPattern = /^(?:ort|adresse|treffpunkt|location|wo)\s*:\s*(.+)$/i;
+const locationPattern = /^(?:ort|adresse|treffpunkt|location|wo|veranstaltungsort)\s*:\s*(.+)$/iu;
+const closingPattern = /(?:^|[.!?]\s+|\s+·\s+)(?:mit freundlichen gr[üu]ssen?|freundliche gr[üu]sse|beste gr[üu]sse|herzliche gr[üu]sse|liebe gr[üu]sse|kind regards|best regards|sincerely)\b/iu;
+// Match a written street/house number and postal code/city, not a geocoded guess.
+// Capitalised locality words stop before prose such as "ein", "statt", "bitte".
+const postalAddress = /(?<![\p{L}\p{N}])((?:\p{Lu}[\p{L}'’.-]*[ -]){0,3}[\p{L}'’-]+(?:[Ss]trasse|[Ss]traße|[Ss]tr\.?|[Ww]eg|[Gg]asse|[Pp]latz|[Aa]llee|[Rr]ing|[Qq]uai|[Ss]teig|[Uu]fer|[Pp]romenade))\s+(\d{1,4}[a-zA-Z]?(?:[-/]\d{1,4}[a-zA-Z]?)?)(?:\s*,\s*|\s+)(?:in\s+)?(?:(?:CH|DE|AT)[- ]?)?(\d{4,5})\s+(\p{Lu}[\p{L}'’.-]*(?:[ -](?:\p{Lu}[\p{L}'’-]*|(?:am|im|an der|bei)\s+\p{Lu}[\p{L}'’-]*)){0,2})/gu;
+const locationUncertain = /\b(?:alternativ|entweder|oder|statt bisher|bisherige[rsn]?|ehemalig\w*|nicht mehr|wahlweise)\b/iu;
+function locationText(input) {
+  const lines = currentMailText(input);
+  const end = lines.findIndex(line => closingPattern.test(line));
+  return (end < 0 ? lines : [...lines.slice(0,end),lines[end].split(closingPattern)[0]]).filter(Boolean);
+}
+export function inferAppointmentLocation(input) {
+  const lines=locationText(input);
+  const text=lines.join('\n');
+  if (!text || locationUncertain.test(text)) return '';
+  const explicit=lines.flatMap(line=>line.split(/\s+·\s+/u)).map(line=>locationPattern.exec(line)?.[1]).filter(Boolean).map(value=>clean(value));
+  const addresses=[...text.matchAll(postalAddress)].filter(m=>{
+    // Do not turn an unlabelled sender/signature address into an appointment.
+    const prefix=text.slice(0,m.index);
+    const clause=prefix.split(/(?<=[.!?])\s+(?=\p{Lu})|\s+·\s+|\n/u).at(-1);
+    return /\b(?:an die|an der|in der|in die|in den|bei|zu uns|unter der adresse|treffpunkt|adresse|ort|location|statt|treffen|erwarten|empfangen|eingeladen|termin|gespräch|meeting)\b/iu.test(clause)
+      || /\b(?:um|at)\s+\d{1,2}[:.]\d{2}(?:\s+Uhr)?[ ,]*$/iu.test(clause);
+  }).map(m=>clean(m[1]+' '+m[2]+', '+m[3]+' '+m[4].replace(/[.,]+$/u,'')));
+  const distinct=[...new Set(addresses)];
+  if (distinct.length>1 || new Set(explicit).size>1) return '';
+  if (distinct.length===1) {
+    // An explicitly labelled different venue and a postal address might refer to
+    // separate places. Do not guess which is the appointment location.
+    if(explicit.length && ![...explicit[0].matchAll(postalAddress)].length) return explicit[0];
+    return distinct[0];
+  }
+  return explicit[0] || '';
+}
+// Legacy pending suggestions may have an empty location even though the stored
+// source excerpts contain the full address. Preserve any already saved value.
+export function appointmentSuggestionLocation(details) {
+  return clean(details?.location) || inferAppointmentLocation(details?.evidence);
+}
+function locationSource(lines,index,reference) {
+  const line=lines[index];
+  if(readDates(line,reference).length>1) return {location:'',evidence:line};
+  const before=lines[index-1];
+  const scope=[line];
+  if(before && locationPattern.test(before) && !readDates(before,reference).length) scope.unshift(before);
+  for(let i=index+1;i<Math.min(lines.length,index+4);i++){
+    if(readDates(lines[i],reference).length || closingPattern.test(lines[i])) break;
+    scope.push(lines[i]);
+  }
+  const result=inferAppointmentLocation(scope.join('\n'));
+  // Keep the location/directions in the stored source excerpt (RPC retains 400 chars).
+  return {location:result,evidence:result?scope.join(' · '):line};
+}
 
 export function detectAppointments({ subject = '', body = '', reference = new Date(), mode = 'mail' }) {
-  const lines = currentMailText(body);
+  const lines = locationText(body);
   if (subject) lines.unshift(clean(subject, 250));
   const referenceDay = swissDay.format(reference);
   const complete = lines.slice(0, 24).join(' ');
@@ -150,7 +201,6 @@ export function detectAppointments({ subject = '', body = '', reference = new Da
   if (mode === 'mail' && !eventSignal) return [];
   if (mode === 'mail' && noisePattern.test(headline) && !fixedPattern.test(headline)) return [];
   const title = documentTitle(lines, subject);
-  const place = lines.map(line => locationPattern.exec(line)?.[1]).find(Boolean) || '';
   const candidates = new Map();
   for (const [index, line] of lines.entries()) {
     const dates = readDates(line, reference);
@@ -162,6 +212,7 @@ export function detectAppointments({ subject = '', body = '', reference = new Da
     const times = immediate.length ? immediate : [...new Map(neighbors.flatMap(text => appointmentTimes(text, mode))
       .map(item => [item.time + '|' + item.endTime, item])).values()];
     const localLine = [lines[index - 1], line, lines[index + 1]].filter(Boolean).join(' ');
+    const place = locationSource(lines,index,reference);
     const cleanSignal = eventSignal && (fixedPattern.test(headline) || appointmentScore(headline + ' ' + localLine) >= 0.73);
     for (const [position, date] of dates.entries()) {
       if (mode === 'mail' && (date.date < referenceDay || Date.parse(date.date) - Date.parse(referenceDay) > 370 * 86400000)) continue;
@@ -169,7 +220,7 @@ export function detectAppointments({ subject = '', body = '', reference = new Da
       const key = [date.date, when?.time || ''].join('|');
       if (!candidates.has(key)) candidates.set(key, {
         title, date: date.date, time: when?.time || '', endTime: when?.endTime > when?.time ? when.endTime : '',
-        location: clean(place), evidence: clean([line, ...neighbors].join(' · '), 400),
+        location: place.location, evidence: clean([place.evidence, ...neighbors.filter(text=>!place.evidence.includes(text))].join(' · '), 400),
         automatic: Boolean(when && cleanSignal && !ambiguous && dates.length === 1 && times.length === 1 &&
           (date.explicitYear || Date.parse(date.date) - Date.parse(referenceDay) <= 90 * 86400000)),
         reviewReason: canceled && moved ? 'Absage oder Verschiebung – bitte prüfen' : canceled ? 'Absage – bitte prüfen' :
@@ -183,7 +234,7 @@ export function detectAppointments({ subject = '', body = '', reference = new Da
   // A real cancellation or conditional offer suppresses this shortcut.
   if (mode === 'mail' && moved && !canceled && !uncertainPattern.test(complete)) {
     const targets = new Map();
-    for (const line of lines) {
+    for (const [index,line] of lines.entries()) {
       const marker = /\b(?:neu(?:er\s+Termin)?\s*(?:am\b|um\b|:|auf\b)|stattdessen\b|(?:verschoben|verlegt)\s+(?:wird\s+)?auf\b|(?:wird|werden|muss)\b[^.!?;\n]{1,100}?\bauf\b|rescheduled\s+to\b)\s*/iu.exec(line);
       if (!marker) continue;
       const suffix = line.slice(marker.index + marker[0].length);
@@ -199,8 +250,9 @@ export function detectAppointments({ subject = '', body = '', reference = new Da
       const date = dates[0].date;
       if (date < referenceDay || Date.parse(date) - Date.parse(referenceDay) > 370 * 86400000) continue;
       const when=times[0];
+      const place=locationSource(lines,index,reference);
       targets.set(date + '|' + when.time, {title,date,time:when.time,endTime:when.endTime > when.time ? when.endTime : '',
-        location:clean(place),evidence:clean(line,400),automatic:false,
+        location:place.location,evidence:clean(place.evidence,400),automatic:false,
         reviewReason:explicitZone ? 'Terminverschiebung – Zeitzone bitte prüfen' : 'Terminverschiebung – bitte prüfen'});
     }
     if (targets.size === 1) return [...targets.values()];

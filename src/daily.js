@@ -8,7 +8,7 @@ import { closeDialog, errorAt, openDialog, openRecord } from './editor.js';
 import { icon } from './icons.js';
 import { isActive, MAX_FILE, nameOf, sectionOf, sha256, shiftDate, showDate, today } from './model.js';
 import { button, esc, options } from './ui.js';
-import { detectAppointments } from '../supabase/functions/lifecase-connect/appointment-intake.js';
+import { appointmentSuggestionLocation, detectAppointments } from '../supabase/functions/lifecase-connect/appointment-intake.js';
 import { documentDeadlines, scanDossiers, scanPlanMode, scanShifts, planMatches, planSlotKey, planDuration } from './scan-intake.js';
 import { isDeadlineOnlyLine } from './deadline-drafts.js';
 import { scanIdentity, resolveLegacyScanReplay, intakeReplayMessage } from './persistence-model.js';
@@ -632,7 +632,7 @@ export function makeDaily(ctx, getAccounts) {
     const epoch = ctx.epoch();
     const item = state.suggestions.find(row => row.id === id);
     if (!item) return false;
-    const data = item.details;
+    const data = {...item.details,location:appointmentSuggestionLocation(item.details)};
     const time = clock.test(correctedTime) ? correctedTime : data.time;
     const endTime = time === data.time ? data.endTime : '';
     reviewing = true;
@@ -640,7 +640,7 @@ export function makeDaily(ctx, getAccounts) {
     try { sources = await mailCalendars(data.date); }
     finally { if (epoch === ctx.epoch()) reviewing = false; }
     if (epoch !== ctx.epoch()) return false;
-    const decision = mailDecision(item, {time,endTime},sources.events);
+    const decision = mailDecision(item, {time,endTime,location:data.location},sources.events);
     if (!decision) return false;
     const { matches, collisions, intent } = decision;
     // An unclear cancellation/rescheduling mail is not grounds for mutating a date.
@@ -661,9 +661,9 @@ export function makeDaily(ctx, getAccounts) {
       '</p></div></div><strong>Möglicherweise derselbe Termin</strong><ul>' + eventRows + '</ul>' : '') +
       (collisions.length ? '<strong>Mögliche Überschneidung</strong><ul>' +
         collisions.map(event => '<li>' + esc(describeDecisionEvent(event)) + '</li>').join('') + '</ul>' : '');
-    const editor = canSubmit ? '<div class="form-grid">' + input('title', local.length ? 'Titel (nur neuer Eintrag)' : 'Titel', data.title, 'maxlength="250" required') +
+    const editor = canSubmit ? '<div class="form-grid appointment-mail-editor">' + input('title', local.length ? 'Titel (nur neuer Eintrag)' : 'Titel', data.title, 'maxlength="250" required') +
       input('date', 'Datum', data.date, 'required', 'date') + input('time', 'Um', time, '', 'time') +
-      input('endTime', 'Bis', endTime, '', 'time') + input('location', 'Ort', data.location, 'maxlength="250"') + '</div>' :
+      input('endTime', 'Bis', endTime, '', 'time') + '<label class="input-wrap wide">Ort oder Adresse<textarea name="location" rows="2" maxlength="250">' + esc(data.location) + '</textarea></label>' + (data.location && !item.details.location ? '<p class="hint wide">Adresse aus der E-Mail übernommen.</p>' : '') + '</div>' :
       '<p class="hint">' + (sources.incomplete ? 'Mindestens ein verbundener Kalender konnte nicht abgeglichen werden. Aktualisiere die Vorschläge und versuche es erneut.' : noWrite ? 'Absage oder Änderung ist nicht eindeutig bestätigt. LifeCase ändert oder löscht keinen Termin. Prüfe die E-Mail und den Kalender.' :
       'LifeCase erstellt keinen Ersatztermin. Prüfe den bestehenden Eintrag direkt in seinem Kalender.') + '</p>';
     const form = openDialog('Terminvorschlag prüfen', (decision.changed ? '<p class="banner">Mögliche Terminänderung. Bis zu deiner Bestätigung bleibt der bisherige Termin unverändert.</p>' : '') +
@@ -696,7 +696,7 @@ export function makeDaily(ctx, getAccounts) {
       if (!pending || state.error) throw userError('Der Vorschlag ist nicht mehr offen oder konnte nicht geprüft werden.');
       if (calendarRefresh.incomplete) throw userError('Der verbundene Kalender konnte nicht geprüft werden. Versuche es erneut.');
       if (JSON.stringify(pending.details) !== JSON.stringify(item.details)) throw userError('Der Mailvorschlag wurde aktualisiert. Öffne ihn erneut.');
-      const current = mailDecision(pending,{time,endTime},calendarRefresh.events,freshRows);
+      const current = mailDecision(pending,{time,endTime,location:data.location},calendarRefresh.events,freshRows);
       const appeared = mailDecision(pending,{title:record.title,date:record.date,time:record.time,endTime:record.endTime,location:record.location},calendarRefresh.events,freshRows);
       const selected = local.find(event => event.row.id === targetId);
       if (!current || !appeared || snapshotMatches(current) !== snapshotMatches(decision)) {

@@ -86,6 +86,8 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
     received_at:'2026-12-24T01:10:00Z',status:'open'};
   const suggested={id:'40000000-0000-4000-8000-000000000001',provider:'microsoft',intake_key:'fixture',
     details:{title:'Unbestätigtes Gespräch',date:day,time:agendaFixture==='typo'?'18:00':'15:00',endTime:'',reason:'Startzeit bitte prüfen',evidence:'Beispielbeleg: Für das Gespräch wäre 15 Uhr möglich.'}};
+  if (agendaFixture==='location-mail') suggested.details={title:'Standortgespräch Beispiel',date:future,time:'14:00',endTime:'',location:'',
+    evidence:'Ich lade Sie zum Gespräch am '+future+' um 14:00 Uhr an die Beispielstrasse 1, in 5000 Aarau ein. Bitte den hinteren Eingang im 5. Stock benutzen.'};
   if (conflict) suggested.details={title:'Arzttermin',date:day,time:'17:00',endTime:'',location:'Praxis Nord',
     reason:agendaFixture==='conflict-cancel' ? 'Absage oder Verschiebung' : 'Mögliche Terminänderung',
     evidence:agendaFixture==='conflict-cancel' ? 'Ihr Termin wurde abgesagt.' : 'Ihr Arzttermin findet neu um 17:00 Uhr statt.',
@@ -211,6 +213,12 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
       mailActionTaskRows.push(record);return json(route,{status:'done',record});
     }
     if (url.pathname.endsWith('/lifecase_appointment_suggestions') && agendaFixture) return json(route,!proposalPending?[]:agendaFixture==='multiple'?[suggested,{...suggested,id:'40000000-0000-4000-8000-000000000002',details:{...suggested.details,title:'Zweiter Vorschlag',time:'16:00'}}]:[suggested]);
+    if (url.pathname.endsWith('/rpc/lifecase_decide_appointment') && agendaFixture==='location-mail') {
+      const p=req.postDataJSON();decisionWrites.push(p);
+      assert.equal(p.p_suggestion,suggested.id);assert.equal(p.p_decision,'create');
+      proposalPending=false;
+      return json(route,{status:'accepted',record:{...baseRecord,id:'41000000-0000-4000-8000-000000000001',section:'Kalender',fields:{title:p.p_title,date:p.p_date,time:p.p_time,location:p.p_location,kind:'Termin',status:'Offen',notes:suggested.details.evidence}}});
+    }
     if (url.pathname.endsWith('/rpc/lifecase_decide_appointment') && conflict) {
       const p=req.postDataJSON();decisionWrites.push(p);
       if (!proposalPending) return json(route,{message:'Vorschlag nicht mehr offen'},409);
@@ -1223,5 +1231,33 @@ test('home leads with the next entry and its week strip opens the chosen calenda
   await page.getByRole('heading',{name:'Kalender',exact:true,level:1}).waitFor();
   assert.equal(await page.locator('.day[aria-pressed=true]').getAttribute('data-day'),'2026-12-03');
   assert.deepEqual(f.calendarWrites,[]);
+  assert.deepEqual(f.errors,[]);
+});
+
+test('mail appointment review prefills old blank location from its evidence and fits mobile native date/time fields', async t=>{
+  const f=await fixture(t,false,'location-mail');
+  await openMailConflict(f);
+  const dialog=f.page.locator('dialog');
+  const location=dialog.locator('[name=location]');
+  assert.equal(await location.inputValue(),'Beispielstrasse 1, 5000 Aarau');
+  assert.equal(await dialog.locator('[name=time]').inputValue(),'14:00');
+  await dialog.getByText('Adresse aus der E-Mail übernommen.').waitFor();
+  assert.deepEqual(f.decisionWrites,[]);
+  for(const width of [320,390,430]){
+    await f.page.setViewportSize({width,height:844});
+    const fits=await dialog.locator('.appointment-mail-editor').evaluate(grid=>{
+      const limit=grid.getBoundingClientRect();
+      return [...grid.querySelectorAll('input,textarea')].every(el=>{
+        const box=el.getBoundingClientRect();
+        return box.left>=limit.left-1 && box.right<=limit.right+1 && box.right<=innerWidth;
+      }) && grid.querySelector('textarea').getBoundingClientRect().width>=limit.width-2;
+    });
+    assert.equal(fits,true,'every date, time and address field fits at '+width+'px');
+  }
+  await dialog.getByRole('button',{name:'Im Kalender speichern'}).click();
+  await f.page.getByText('Termin im Kalender gespeichert.').waitFor();
+  assert.equal(f.decisionWrites.length,1);
+  assert.equal(f.decisionWrites[0].p_location,'Beispielstrasse 1, 5000 Aarau');
+  assert.equal(f.decisionWrites[0].p_time,'14:00');
   assert.deepEqual(f.errors,[]);
 });

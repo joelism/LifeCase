@@ -1155,3 +1155,15 @@ dialog:has(.assistant-thread) .dialog-head{padding-bottom:10px}
 }
 @media(min-width:791px){.mobile-title{display:none}}
 @media(max-width:350px){.focus-entry,.home-tomorrow{grid-template-columns:minmax(0,1fr) auto}.home-head{padding-inline:16px}.home-head h1{font-size:27px}}
+
+/* The address and title must be readable before accepting a mail proposal.
+   Native date/time controls on WebKit otherwise keep their intrinsic width. */
+dialog:has(.appointment-mail-editor) .dialog-body,
+.appointment-mail-editor,.appointment-mail-editor .input-wrap{min-width:0;max-width:100%}
+.appointment-mail-editor input,.appointment-mail-editor textarea{min-width:0;max-width:100%;box-sizing:border-box}
+.appointment-mail-editor .input-wrap:first-child{grid-column:1/-1}
+.appointment-mail-editor .input-wrap:has(input[type="date"]){grid-column:1/-1}
+.appointment-mail-editor textarea{min-height:64px;overflow-wrap:anywhere;resize:vertical}
+@media(max-width:420px){
+ .appointment-mail-editor input[type="date"],.appointment-mail-editor input[type="time"]{display:block;-webkit-appearance:none;appearance:none;width:100%}
+}

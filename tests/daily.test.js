@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { detectAppointments, detectShifts, readDates } from '../supabase/functions/lifecase-connect/appointment-intake.js';
+import { appointmentSuggestionLocation, detectAppointments, detectShifts, readDates } from '../supabase/functions/lifecase-connect/appointment-intake.js';
 import { incomingMailPage } from '../supabase/functions/lifecase-connect/providers.js';
 import { planCandidates } from '../src/scan-layout.js';
 import { calendarFile } from '../src/calendar-file.js';
@@ -111,4 +111,27 @@ test('availability ends and quoted dates are never automatically recorded as app
   const [confirmed] = lookup('Der Termin ist am 03.12.2026 um 15 Uhr bestätigt. -----Ursprüngliche Nachricht----- ' + availability);
   assert.equal(confirmed.time, '15:00');
   assert.equal(confirmed.automatic, true);
+});
+
+test('invitation prose fills the complete Swiss address and saves entrance directions as source evidence', () => {
+  const body='Ich lade Sie für das Gespräch, am 25.02.2027, um 14:00 Uhr, an die Beispielstrasse 1, in 5000 Aarau ein. Neu sind wir im gleichen Haus. Um in unser Büro, im 5.Stock zu gelangen, bitte ich Sie den hinteren Eingang zu benutzen.';
+  const [candidate]=detectAppointments({subject:'Termin Standortgespräch',body,reference:new Date('2026-12-24')});
+  assert.equal(candidate.location,'Beispielstrasse 1, 5000 Aarau');
+  assert.equal(candidate.date,'2027-02-25');
+  assert.equal(candidate.time,'14:00');
+  assert.match(candidate.evidence,/5\.Stock.*hinteren Eingang/);
+  assert.equal(appointmentSuggestionLocation({location:'',evidence:candidate.evidence}),candidate.location);
+  assert.equal(appointmentSuggestionLocation({location:'Bereits korrigiert',evidence:candidate.evidence}),'Bereits korrigiert');
+});
+
+test('location recognition rejects signatures and ambiguous options; separate explicit location is retained', () => {
+  const lookup=body=>detectAppointments({subject:'Terminbestätigung',body,reference:new Date('2026-12-24')});
+  assert.equal(lookup('Ihr Termin findet am 25.02.2027 um 14:00 Uhr statt.\nFreundliche Grüsse\nBüro\nBeispielstrasse 1, 5000 Aarau')[0].location,'');
+  assert.equal(lookup('Ihr Termin findet am 25.02.2027 um 14:00 Uhr statt.\nBüro\nBeispielstrasse 1, 5000 Aarau')[0].location,'');
+  assert.equal(lookup('Ihr Termin findet am 25.02.2027 um 14:00 Uhr an der Beispielstrasse 1, 5000 Aarau oder an der Musterstrasse 2, 5001 Aarau statt.')[0].location,'');
+  const [item]=lookup('Ihr Termin findet am 25.02.2027 um 14:00 Uhr statt.\nOrt: Musterstrasse 2, 5001 Aarau\nBitte beim Empfang melden.');
+  assert.equal(item.location,'Musterstrasse 2, 5001 Aarau');
+  assert.match(item.evidence,/Empfang/);
+  const two=lookup('Am 25.02.2027 um 14:00 Uhr Termin an der Musterstrasse 2, 5001 Aarau.\nAm 26.02.2027 um 15:00 Uhr Gespräch an der Beispielstrasse 1, 5000 Aarau.');
+  assert.deepEqual(two.map(x=>x.location),['Musterstrasse 2, 5001 Aarau','Beispielstrasse 1, 5000 Aarau']);
 });
