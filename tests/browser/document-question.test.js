@@ -34,7 +34,7 @@ before(async()=>{
 });
 after(async()=>await browser?.close());
 
-async function fixture(t,drive=false) {
+async function fixture(t,drive=false,external=false) {
   const context=await browser.newContext({viewport:{width:390,height:844},timezoneId:'Europe/Zurich',serviceWorkers:'block'});
   t.after(()=>context.close());
   const calls=[];
@@ -55,7 +55,8 @@ async function fixture(t,drive=false) {
     if(!u.pathname.endsWith('/lifecase-connect')) return route.abort();
     const request=req.postDataJSON(); calls.push(request);
     switch(request.action) {
-      case 'status': return json(route,{accounts:{drive:{connected:drive,available:drive}}});
+      case 'status': return json(route,{accounts:{drive:{connected:drive,available:drive},...(external?{microsoft:{connected:true,available:true}}:{})}});
+      case 'calendar': {const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'}).format(new Date(Date.now()+86400000)); return json(route,{events:external?[{id:'outlook-test-event',provider:'microsoft',title:'Externe Besprechung DEMO',date,endDate:date,time:'14:00',endTime:'15:00',timeEndDate:date,busy:true}]:[]});}
       case 'assistant-status': return json(route,{available:false});
       case 'assistant-briefing': return json(route,{action:'briefing',text:'Fixture',help:''});
       case 'drive-list': return json(route,{rows:[{id:'synthetic_pdf_id',name:'Testbrief.pdf',mime:'application/pdf',size:pdfBytes.length,date:'2026-12-02',folder:false,canDownload:true}],next:''});
@@ -146,4 +147,35 @@ test('shopping keeps list switching, item entry and checked items obvious on mob
   await f.page.getByText('Alles auf dieser Liste ist abgehakt.').waitFor();
   await f.page.getByText('Abgehakt · 1').click();
   await f.page.getByRole('button',{name:'Creme wieder öffnen'}).waitFor();
+});
+
+
+test('an explicit dossier fact question opens the existing evidence chooser without a model and only selected linked evidence',async t=>{
+  const f=await fixture(t,false);
+  const page=f.page;
+  await page.locator('[data-assistant]:visible').first().click();
+  await page.getByRole('textbox',{name:'Deine Nachricht'}).fill('Was muss ich im Dossier Ausbildung einreichen?');
+  await page.getByRole('button',{name:'Nachricht senden'}).click();
+  await page.getByRole('heading',{name:'Frage zu Unterlagen',exact:true}).waitFor();
+  assert.equal(await page.getByRole('dialog').getByText(/Unbeteiligte Notiz/).count(),0);
+  await f.question('Was muss ich einreichen?');
+  await page.getByText(/Reiche die unterschriebene Kopie/).waitFor();
+  assert.equal(await page.getByText(/falsche Formular/).count(),0);
+  assert.equal(f.calls.some(r=>r.action==='assistant'||r.action==='assistant-reading'||r.action==='drive-file'),false);
+});
+
+test('assistant offers an Outlook-only meeting and confirms the same external occurrence before opening preparation',async t=>{
+  const f=await fixture(t,false,true);
+  const page=f.page;
+  await page.locator('[data-assistant]:visible').first().click();
+  await page.getByRole('textbox',{name:'Deine Nachricht'}).fill('Was muss ich für die Externe Besprechung DEMO morgen vorbereiten?');
+  await page.getByRole('button',{name:'Nachricht senden'}).click();
+  const choice=page.getByRole('button',{name:/Vorbereiten · .*Externe Besprechung DEMO.*Outlook/});
+  await choice.waitFor();
+  const earlier=f.calls.filter(r=>r.action==='calendar').length;
+  await choice.click();
+  await page.getByRole('heading',{name:'Vorbereitung',exact:true}).waitFor();
+  assert.equal(await page.getByRole('dialog').locator('[name=caseId]').inputValue(),'');
+  assert.ok(f.calls.filter(r=>r.action==='calendar').length>earlier);
+  assert.equal(f.calls.some(r=>r.action==='assistant'||r.action==='assistant-reading'||r.action==='drive-file'),false);
 });
