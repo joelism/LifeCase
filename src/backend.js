@@ -2,6 +2,7 @@ import { createClient } from '@supabase/supabase-js';
 import { SUPABASE_KEY, SUPABASE_URL } from './config.js';
 import { BUCKET, MAX_FILE, sha256 } from './model.js';
 import { persistsSession } from './session.js';
+import { recoverableCreation, intakeReplayMatches, intakeReplayMessage } from './persistence-model.js';
 
 export const db = createClient(SUPABASE_URL, SUPABASE_KEY, {
   auth: {
@@ -40,8 +41,11 @@ async function page(table, order, ascending = true) {
 export const records = () => page('lifecase_records', 'created_at', false);
 export const files = () => page('lifecase_files', 'reserved_at');
 export const history = async id => get(await db.from('lifecase_history').select('*').eq('record_id', id).order('id', { ascending: false }).limit(100));
-export async function saveRecord(section, fields, row) {
-  if (!row) return get(await db.from('lifecase_records').insert({ section, fields }).select().single());
+export async function saveRecord(section, fields, row, proposedId) {
+  if (!row) return recoverableCreation({section,fields,proposedId,
+    insert: payload => db.from('lifecase_records').insert(payload).select().single(),
+    lookup: async id => get(await db.from('lifecase_records').select('*').eq('id',id).maybeSingle()),
+  });
   return change(row, { fields });
 }
 async function change(row, patch) {
@@ -121,11 +125,22 @@ export async function findRecord(id) {
   return get(await db.from('lifecase_records').select('*').eq('id', id).single());
 }
 
-export async function saveIntakeRecord(fields, section = 'Kalender') {
-  const attempt = await db.from('lifecase_records').insert({ section, fields }).select().single();
-  if (attempt.error?.code !== '23505') return get(attempt);
+export async function findIntakeRecord(key, section='Kalender') {
   return get(await db.from('lifecase_records').select('*').eq('section', section)
-    .eq('fields->>intakeKey', fields.intakeKey).single());
+    .eq('fields->>intakeKey', key).maybeSingle());
+}
+export async function saveIntakeRecordOutcome(fields, section='Kalender') {
+  const attempt = await db.from('lifecase_records').insert({ section, fields }).select().single();
+  if (attempt.error?.code !== '23505') return {record:get(attempt),created:true};
+  const record=await findIntakeRecord(fields.intakeKey,section);
+  if (!record) throw attempt.error;
+  if (record.archived_at || !intakeReplayMatches(record,fields,section)) {
+    throw Object.assign(userError(intakeReplayMessage(record)),{record});
+  }
+  return {record,created:false};
+}
+export async function saveIntakeRecord(fields, section = 'Kalender') {
+  return (await saveIntakeRecordOutcome(fields,section)).record;
 }
 
 // Concurrent first additions to the same named list must converge before changing its items.
