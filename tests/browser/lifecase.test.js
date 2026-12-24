@@ -25,7 +25,7 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
   if (installed) await context.addInitScript(()=>{Object.defineProperty(navigator,'standalone',{value:true});});
   let allowed=false,ready=false,logins=0,refreshes=0,patches=0,confirmScope;
   let row=structuredClone(baseRecord);
-  const writes=[],errors=[],calendarWrites=[],AI=[],briefingCalls=[],scanWrites=[],decisionWrites=[],calendarRequests=[];
+  const assistantWrites=[],writes=[],errors=[],calendarWrites=[],AI=[],briefingCalls=[],scanWrites=[],decisionWrites=[],calendarRequests=[];
   const conflict = typeof agendaFixture === "string" && agendaFixture.startsWith("conflict");
   let proposalPending=true;
   const day = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'}).format(homeFixture ? new Date('2026-12-02T21:29:00Z') : new Date());
@@ -82,6 +82,7 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
     if (url.pathname==='/auth/v1/user') return json(route,user);
     if (url.pathname==='/rest/v1/lifecase_records'){
       const single=url.searchParams.has('id');
+      if (agendaFixture==='ai-safety' && ['POST','PATCH'].includes(req.method())) {assistantWrites.push(req.postDataJSON());return json(route,{message:'Unexpected write'},400);}
       if (agendaFixture==='scan' && req.method()==='POST') {
         const incoming=req.postDataJSON();
         const created={...baseRecord,...incoming,id:'60000000-0000-4000-8000-'+String(scanWrites.length+1).padStart(12,'0')};
@@ -132,6 +133,10 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
         case 'mail': return json(route,{rows:[],next:''});
         case 'assistant': {
           AI.push(p.messages);
+          if (agendaFixture==='ai-safety') {
+            if (p.messages.at(-1).content.includes('Rechnung')) return json(route,{action:'task',fields:{title:'Rechnung bezahlen',kind:'Aufgabe',date:day}});
+            return json(route,{action:'appointment',fields:{title:'Besprechung',date:'2027-01-13',time:'16:00',location:'Erfundener Ort'}});
+          }
           if (agendaFixture) return json(route,{action:'agenda',date:day});
           if (p.messages.at(-1).content.includes('Freitag oder Montag')) {
             return json(route,{action:'appointment',fields:{title:'Kontrolltermin',date:'2027-01-01',time:'14:30'}});
@@ -160,7 +165,7 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
     await page.getByRole('textbox',{name:'Deine Nachricht'}).fill(text);
     await page.getByRole('button',{name:'Nachricht senden'}).click();
   };
-  return {page,context,writes,errors,calendarWrites,decisionWrites,calendarRequests,farFuture,get doctor(){return doctor;},AI,briefingCalls,scanWrites,caseId,future,ask,get row(){return row;},get logins(){return logins;},get refreshes(){return refreshes;},get patches(){return patches;},
+  return {page,context,assistantWrites,writes,errors,calendarWrites,decisionWrites,calendarRequests,farFuture,get doctor(){return doctor;},AI,briefingCalls,scanWrites,caseId,future,ask,get row(){return row;},get logins(){return logins;},get refreshes(){return refreshes;},get patches(){return patches;},
     grant:()=>{assert.equal(ready,true);assert.equal(confirmScope.separateWindow,true);allowed=true;}};
 }
 test('shared iPhone-sized browser tab keeps its draft and login through provider consent',async t=>{
@@ -225,7 +230,7 @@ test('the app asks about an unresolved mail proposal and separates it from the d
   await f.page.getByText(/Mögliche Überschneidung/).waitFor();
   await ask('Zeig mir den Tag noch einmal.');
   await f.page.getByText('Noch nicht im Kalender:').waitFor();
-  assert.equal(f.AI.length,2);
+  assert.equal(f.AI.length,0);
   assert.doesNotMatch(JSON.stringify(f.AI),/Unbestätigtes Gespräch|Schicht Testfiliale|Bestätigter Termin/);
   await f.page.getByRole('button',{name:'Vorschlag und Quelle prüfen'}).click();
   await f.page.getByText(/Beispielbeleg: Für das Gespräch/).waitFor();
@@ -665,4 +670,27 @@ test('mobile weekly calendar separates shifts and real lunch, keeps free notes v
   assert.match(await entry('Gleichzeitiger Termin').innerText(),/Überschneidung/);
   assert.equal(await entry('Mittagspause').getAttribute('data-week-lane'),'work');
   assert.deepEqual(f.calendarWrites,[]); assert.deepEqual(f.errors,[]);
+});
+
+
+test('assistant model cannot turn a read-only question into a task write', async t => {
+  const f=await fixture(t,false,'ai-safety');
+  await f.ask('Muss ich morgen die Rechnung bezahlen?');
+  await f.page.getByText(/Ich habe nichts geändert/).waitFor();
+  assert.deepEqual(f.assistantWrites,[]);
+  assert.deepEqual(f.calendarWrites,[]);
+  assert.equal(f.AI.length,1);
+  assert.deepEqual(f.errors,[]);
+});
+
+test('contradictory generated appointment remains an unsaved corrected review', async t => {
+  const f=await fixture(t,false,'ai-safety');
+  await f.ask('Trage die Besprechung am 12.01.2027 um 16 Uhr ein');
+  await f.page.locator('input[name=date]').waitFor();
+  assert.equal(await f.page.locator('input[name=date]').inputValue(),'2027-01-12');
+  assert.equal(await f.page.locator('input[name=time]').inputValue(),'16:00');
+  assert.equal(await f.page.locator('input[name=location]').inputValue(),'');
+  assert.deepEqual(f.assistantWrites,[]);
+  assert.deepEqual(f.calendarWrites,[]);
+  assert.deepEqual(f.errors,[]);
 });
