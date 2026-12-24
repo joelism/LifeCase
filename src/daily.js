@@ -1,5 +1,6 @@
-import { archive, findRecord, message, saveImportedMail, saveIntakeRecord, saveRecord, storeImportedOriginal, userError } from './backend.js';
+import { archive, findRecord, message, records, saveImportedMail, saveIntakeRecord, saveRecord, storeImportedOriginal, userError } from './backend.js';
 import { connection } from './connections-api.js';
+import { expandEvents, providers } from './connected-model.js';
 import { dailyData, decideSuggestion, setDailyRules } from './daily-api.js';
 import { buildDecisionInbox, exactMailEvent } from './decision-inbox-model.js';
 import { itemsOf } from './daily-views.js';
@@ -24,10 +25,11 @@ export function makeDaily(ctx, getAccounts) {
   let lastLoad = 0;
   let pendingLoad = null;
   let listBusy = false;
+  let reviewing = false;
   const activeLists = () => ctx.rows().filter(row => sectionOf(row) === 'Einkaufen' && isActive(row));
   const currentList = () => activeLists().find(row => row.id === state.listId) ?? activeLists()[0];
-  const refreshView = () => { if (['Terminprüfung','Übersicht','Tagesbrief'].includes(ctx.view())) ctx.render(); };
-  function reset() { lastLoad = 0; pendingLoad = null; listBusy = false; Object.assign(state, initial()); }
+  const refreshView = () => { if (['Terminprüfung','Übersicht','Tagesbrief','Entscheidungen'].includes(ctx.view())) ctx.render(); };
+  function reset() { lastLoad = 0; pendingLoad = null; listBusy = false; reviewing = false; Object.assign(state, initial()); }
   function load(force = false) {
     if (pendingLoad) return pendingLoad;
     if (!force && Date.now() - lastLoad < 120000) return Promise.resolve();
@@ -382,90 +384,127 @@ export function makeDaily(ctx, getAccounts) {
       if (saved) ctx.showCalendarDate(records[0].date, scan.plan ? 'Schicht' : '');
       else if (documentRow) openRecord(documentRow.id, ctx);
   }
-  const describeDecisionEvent = item => item.title + ' · ' + showDate(item.date) +
-    (item.time ? ' ' + item.time : '') + (item.endTime ? ' bis ' + item.endTime : '') + ' · ' + item.source;
+  const decisionClock = item => showDate(item.date) +
+    (item.time ? ' ' + item.time : ' (Uhrzeit offen)') + (item.endTime ? ' bis ' + item.endTime : '');
+  const describeDecisionEvent = item => item.title + ' · ' + decisionClock(item) + ' · ' + item.source +
+    (item.location ? ' · ' + item.location : '');
   const isReviewedLocalEvent = event => event.row && sectionOf(event.row) === 'Kalender';
-  const mailDecision = (item, update = {}) => buildDecisionInbox({
-    rows: ctx.rows(), external: ctx.externalEvents?.() || [],
+  const mailDecision = (item, update = {}, external = ctx.externalEvents?.() || [], currentRows = ctx.rows()) => buildDecisionInbox({
+    rows: currentRows, external,
     suggestions: [{...item,details:{...item.details,...update}}],
   }).mail[0];
-  function openSuggestion(id, correctedTime = '') {
+  const snapshotMatches = decision => JSON.stringify((decision?.matches || []).map(event =>
+    [event.key,event.row?.revision,event.date,event.time,event.endTime,event.location,event.linked]).sort((a,b)=>a[0].localeCompare(b[0])));
+  const canKeepSeparate = decision => decision?.matches?.every(event => !event.linked &&
+    !exactMailEvent(event,decision.proposal));
+
+  // The overview's month/90-day cache is not necessarily the proposal date.
+  // Fetch only the relevant weeks, in Swiss calendar dates, before showing or
+  // confirming an appointment. A failed connected source must be visible.
+  async function mailCalendars(...dates) {
+    if (!getAccounts()) await ctx.refreshCalendar();
+    if (!getAccounts()) return {events:ctx.externalEvents?.() || [], incomplete:true};
+    const wanted = Object.keys(providers).filter(provider => getAccounts()[provider]?.connected);
+    const days = [...new Set(dates.filter(hasRealDate))];
+    const ranges = days.map(day => ({from:shiftDate(day,-7),through:shiftDate(day,7)}));
+    const responses = await Promise.allSettled(wanted.flatMap(provider => ranges.map(async range => {
+      const result = await connection('calendar',{provider,...range});
+      if (!Array.isArray(result.events)) throw userError('Kalenderantwort unvollständig.');
+      return expandEvents(result.events,range.from,range.through);
+    })));
+    const events = [...new Map(responses.flatMap(result => result.status === 'fulfilled' ? result.value : [])
+      .map(event => [[event.provider,event.id,event.date].join(':'),event])).values()];
+    return {events,incomplete:responses.some(result => result.status !== 'fulfilled')};
+  }
+  async function openSuggestion(id, correctedTime = '') {
+    if (reviewing) return false;
+    const epoch = ctx.epoch();
     const item = state.suggestions.find(row => row.id === id);
     if (!item) return false;
     const data = item.details;
     const time = clock.test(correctedTime) ? correctedTime : data.time;
     const endTime = time === data.time ? data.endTime : '';
-    const decision = mailDecision(item, {time,endTime});
+    reviewing = true;
+    let sources;
+    try { sources = await mailCalendars(data.date); }
+    finally { if (epoch === ctx.epoch()) reviewing = false; }
+    if (epoch !== ctx.epoch()) return false;
+    const decision = mailDecision(item, {time,endTime},sources.events);
     if (!decision) return false;
-    const { matches, collisions } = decision;
-    const cancellation = /absage|abgesagt|storniert/i.test(data.reason || '');
+    const { matches, collisions, intent } = decision;
+    // An unclear cancellation/rescheduling mail is not grounds for mutating a date.
+    const noWrite = intent === 'cancel' || intent === 'ambiguous';
     const local = matches.filter(isReviewedLocalEvent);
-    const canSubmit = !cancellation && (!matches.length || local.length);
-    const eventRows = matches.map(event => '<li>' + esc(describeDecisionEvent(event)) + (!isReviewedLocalEvent(event) ?
+    const canSubmit = !noWrite && !sources.incomplete && (!matches.length || local.length);
+    const separate = canKeepSeparate(decision);
+    const eventRows = matches.map(event => '<li><strong>Vorhanden: ' + esc(describeDecisionEvent(event)) +
+      '</strong><br><span class="hint">' + esc(event.matchReason) + '</span>' + (!isReviewedLocalEvent(event) ?
       '<span class="hint"> In dieser Quelle ändern.</span>' : '') + '</li>').join('');
-    const choose = local.length ? '<label class="input-wrap wide">Welchen bestehenden Termin ändern?<select name="targetId" required>' +
-      options([['','Bitte ausdrücklich wählen'],...local.map(event => [event.row.id,describeDecisionEvent(event)])],'') +
-      '</select></label><p class="hint wide">Nur der gewählte LifeCase-Termin wird aktualisiert. Es entsteht kein zweiter Eintrag.</p>' : '';
-    const comparison = (eventRows ? '<strong>Möglicherweise derselbe Termin</strong><ul>' + eventRows + '</ul>' : '') +
+    const choose = local.length ? '<label class="input-wrap wide">Welchen Termin betrifft diese E-Mail?<select name="targetId" required>' +
+      options([['','Bitte ausdrücklich wählen'],...local.map(event => [event.row.id,describeDecisionEvent(event)]),
+        ...(separate ? [['__new__','Anderer, eigenständiger Termin']] : [])],'') +
+      '</select></label><p class="hint wide">Nur den ausdrücklich gewählten Eintrag ändern. Bestehender Titel, Dossier, Kontakte und andere Angaben bleiben erhalten.' +
+      (separate ? ' Wähle «Anderer, eigenständiger Termin» nur, wenn es tatsächlich ein zweiter Termin ist.' : '') + '</p>' : '';
+    const comparison = (eventRows ? '<div class="decision-grid"><div><strong>Neu laut E-Mail (' + esc(decision.source) +
+      ')</strong><p>' + esc(decision.title + ' · ' + decisionClock(decision.proposal) + (data.location ? ' · ' + data.location : '')) +
+      '</p></div></div><strong>Möglicherweise derselbe Termin</strong><ul>' + eventRows + '</ul>' : '') +
       (collisions.length ? '<strong>Mögliche Überschneidung</strong><ul>' +
         collisions.map(event => '<li>' + esc(describeDecisionEvent(event)) + '</li>').join('') + '</ul>' : '');
-    const editor = canSubmit ? '<div class="form-grid">' + choose + input('title', 'Titel', data.title, 'maxlength="250" required') +
+    const editor = canSubmit ? '<div class="form-grid">' + choose + input('title', local.length ? 'Titel (nur neuer Eintrag)' : 'Titel', data.title, 'maxlength="250" required') +
       input('date', 'Datum', data.date, 'required', 'date') + input('time', 'Um', time, '', 'time') +
       input('endTime', 'Bis', endTime, '', 'time') + input('location', 'Ort', data.location, 'maxlength="250"') + '</div>' :
-      '<p class="hint">LifeCase erstellt keinen Ersatztermin. Prüfe den bestehenden Eintrag direkt in seinem Kalender.</p>';
-    const form = openDialog('Terminvorschlag prüfen', (data.reason ? '<p class="banner">' + esc(data.reason) + '</p>' : '') +
-      '<p class="hint">Quelle: ' + esc(decision.source) + '</p><p class="mail-content">' + esc(data.evidence) + '</p>' +
+      '<p class="hint">' + (sources.incomplete ? 'Mindestens ein verbundener Kalender konnte nicht abgeglichen werden. Aktualisiere die Vorschläge und versuche es erneut.' : noWrite ? 'Absage oder Änderung ist nicht eindeutig bestätigt. LifeCase ändert oder löscht keinen Termin. Prüfe die E-Mail und den Kalender.' :
+      'LifeCase erstellt keinen Ersatztermin. Prüfe den bestehenden Eintrag direkt in seinem Kalender.') + '</p>';
+    const form = openDialog('Terminvorschlag prüfen', (decision.changed ? '<p class="banner">Mögliche Terminänderung. Bis zu deiner Bestätigung bleibt der bisherige Termin unverändert.</p>' : '') +
+      (data.reason ? '<p class="hint">' + esc(data.reason) + '</p>' : '') +
+      '<p class="hint">Quelle: ' + esc(decision.source) + (/zeitzone/i.test(data.reason || '') ? ' · Zeitzone nicht eindeutig, bitte die Schweizer Ortszeit prüfen' : ' · Zeitangaben in Schweizer Ortszeit') + '</p><p class="mail-content">' + esc(data.evidence) + '</p>' +
       comparison + editor + failureBox,
       button('Vorschlag verwerfen', 'suggestion-dismiss', item.id, 'close') +
-      (canSubmit ? submit(local.length ? 'Bestehenden Termin bestätigen oder ändern' : 'Im Kalender speichern') :
+      (canSubmit ? submit(local.length ? 'Ausgewählte Entscheidung bestätigen' : 'Im Kalender speichern') :
         button('Tag im Kalender öffnen', 'decision-day', data.date, 'calendar')), true).querySelector('form');
     if (canSubmit) onSubmit(form, async fields => {
-      const { targetId = '', ...entered } = Object.fromEntries(fields);
-      const record = { ...entered, kind:'Termin', status:'Offen', intakeSource:item.provider, intakeKey:item.intake_key, notes:data.evidence };
-      if (!record.title.trim() || !hasRealDate(record.date) || (record.endTime && (!record.time || record.endTime <= record.time))) {
+      const { targetId = '', ...record } = Object.fromEntries(fields);
+      if (!record.title.trim() || !hasRealDate(record.date) || (record.time && !clock.test(record.time)) ||
+          (record.endTime && (!clock.test(record.endTime) || !record.time || record.endTime <= record.time))) {
         throw userError('Prüfe Titel, Datum und Uhrzeit.');
       }
       const epoch = ctx.epoch();
-      const current = mailDecision(item);
-      const appeared = mailDecision(item,{title:record.title,date:record.date,time:record.time,endTime:record.endTime});
+      // Refresh both sources before writing. The RPC additionally locks the pending
+      // proposal and exact target revision, so a concurrently declined mail cannot mutate a date.
+      const [,freshRows,calendarRefresh] = await Promise.all([load(true),records(),mailCalendars(data.date,record.date)]);
+      if (epoch !== ctx.epoch()) return;
+      const pending = state.suggestions.find(row => row.id === id);
+      if (!pending || state.error) throw userError('Der Vorschlag ist nicht mehr offen oder konnte nicht geprüft werden.');
+      if (calendarRefresh.incomplete) throw userError('Der verbundene Kalender konnte nicht geprüft werden. Versuche es erneut.');
+      if (JSON.stringify(pending.details) !== JSON.stringify(item.details)) throw userError('Der Mailvorschlag wurde aktualisiert. Öffne ihn erneut.');
+      const current = mailDecision(pending,{time,endTime},calendarRefresh.events,freshRows);
+      const appeared = mailDecision(pending,{title:record.title,date:record.date,time:record.time,endTime:record.endTime,location:record.location},calendarRefresh.events,freshRows);
       const selected = local.find(event => event.row.id === targetId);
-      if (targetId && (!selected || !current.matches.some(e => e.row?.id === targetId && e.row.revision === selected.row.revision))) {
-        throw userError('Der Termin hat sich geändert. Öffne den Vorschlag erneut.');
+      if (!current || !appeared || snapshotMatches(current) !== snapshotMatches(decision)) {
+        throw userError('Die vorhandenen Termine haben sich geändert. Öffne den Vorschlag erneut.');
       }
-      if (!targetId && (current.matches.length || appeared.matches.length)) {
-        throw userError('Ein passender Termin existiert bereits. Prüfe zuerst, ob es derselbe Eintrag ist.');
-      }
-      let updated;
       if (selected) {
         if (!record.time) throw userError('Ergänze zuerst die bestätigte Uhrzeit aus der Mail.');
-        const unchanged = exactMailEvent(selected, record) &&
-          (!record.endTime || record.endTime === selected.endTime) &&
-          (!record.location || record.location === selected.row.fields.location);
-        if (!unchanged) {
-          const fields = selected.row.fields;
-          const sameDate = selected.date === record.date && selected.time === record.time;
-          const next = {...fields,date:record.date,time:record.time,
-            endTime:record.endTime || (sameDate ? fields.endTime || '' : ''),
-            endDate:sameDate && !record.endTime ? fields.endDate || '' : '',
-            ...(record.location ? {location:record.location} : {})};
-          if (record.notes && !String(fields.notes || '').includes(record.notes)) {
-            next.notes = [fields.notes,'Mailquelle (' + decision.source + '): ' + record.notes].filter(Boolean).join('\n\n').slice(0,24000);
-          }
-          updated = await saveRecord('Kalender',next,selected.row);
+        if (!current.matches.some(event => event.row?.id === selected.row.id && event.row.revision === selected.row.revision)) {
+          throw userError('Der Termin hat sich geändert. Öffne den Vorschlag erneut.');
         }
-      } else updated = await saveIntakeRecord(record);
-      if (epoch !== ctx.epoch()) return;
-      if (updated) ctx.addRecord(updated);
-      try { await decideSuggestion(item.id,'accepted'); }
-      catch (error) {
-        if (epoch === ctx.epoch()) await load(true);
-        if (updated) throw userError('Der Kalendereintrag wurde gespeichert. Der Mailvorschlag konnte nicht abgeschlossen werden. Prüfe die Vorschläge erneut.');
-        throw error;
+        if (appeared.matches.some(event => event.key !== selected.key && event.linked)) {
+          throw userError('Ein anderer Termin ist bereits mit dem Vorschlag verknüpft.');
+        }
+      } else {
+        const explicitNew = targetId === '__new__' && separate && canKeepSeparate(current) && canKeepSeparate(appeared);
+        if ((matches.length || current.matches.length || appeared.matches.length) && !explicitNew) {
+          throw userError('Ein passender Termin existiert bereits. Prüfe zuerst, ob es derselbe Eintrag ist.');
+        }
+        if (explicitNew && appeared.matches.some(event => !current.matches.some(previous => previous.key === event.key))) {
+          throw userError('Durch deine Änderungen gibt es einen weiteren passenden Termin. Öffne den Vorschlag erneut.');
+        }
       }
+      const result = await decideSuggestion(id, selected ? 'update' : 'create', record, selected?.row);
       if (epoch !== ctx.epoch()) return;
+      ctx.addRecord(result.record);
       closeDialog();
-      ctx.notify(selected ? (updated ? 'Bestehender Termin aktualisiert.' : 'Bestehender Termin bestätigt. Kein zweiter Eintrag erstellt.') :
-        'Termin im Kalender gespeichert.');
+      ctx.notify(selected ? 'Bestehender Termin abgeglichen. Kein zweiter Eintrag erstellt.' : 'Termin im Kalender gespeichert.');
       await load(true);
     });
     return true;
@@ -507,10 +546,10 @@ export function makeDaily(ctx, getAccounts) {
       else if ('shopRestore' in data) await archiveList(data.shopRestore, false);
       else if ('scanStart' in data) beginScan(data.scanStart);
       else if ('checkMail' in data) await checkMail();
-      else if ('suggestion' in data) openSuggestion(data.suggestion);
+      else if ('suggestion' in data) await openSuggestion(data.suggestion);
       else if ('suggestionDismiss' in data) {
         const epoch = ctx.epoch();
-        await decideSuggestion(data.suggestionDismiss, 'dismissed');
+        await decideSuggestion(data.suggestionDismiss, 'dismiss');
         if (epoch !== ctx.epoch()) return;
         closeDialog();
         await load(true);
