@@ -25,10 +25,14 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
   if (installed) await context.addInitScript(()=>{Object.defineProperty(navigator,'standalone',{value:true});});
   let allowed=false,ready=false,logins=0,refreshes=0,patches=0,confirmScope;
   let row=structuredClone(baseRecord);
-  const writes=[],errors=[],calendarWrites=[],AI=[],briefingCalls=[],scanWrites=[];
+  const writes=[],errors=[],calendarWrites=[],AI=[],briefingCalls=[],scanWrites=[],decisionWrites=[],calendarRequests=[];
+  const conflict = typeof agendaFixture === "string" && agendaFixture.startsWith("conflict");
+  let proposalPending=true;
   const day = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'}).format(homeFixture ? new Date('2026-12-02T21:29:00Z') : new Date());
   const shift={...baseRecord,id:'30000000-0000-4000-8000-000000000001',section:'Kalender',
     fields:{ title:'Schicht Testfiliale', date:day, time:'10:30', endTime:'17:00', kind:'Schicht', status:'Offen' }};
+  let doctor={...baseRecord,id:'30000000-0000-4000-8000-000000000010',section:'Kalender',revision:4,
+    fields:{title:'Arzttermin',kind:'Termin',status:'Offen',date:day,time:'16:00',endTime:'16:30',location:'Praxis Nord',caseIds:['case-test'],personIds:['person-test'],notes:'Eigene Notiz'}};
   const tomorrowRows=homeFixture ? [
     {...shift,id:'30000000-0000-4000-8000-000000000002',fields:{...shift.fields,title:'Filiale Morgen',date:'2026-12-03',time:'10:30',endTime:'18:00'}},
     {...shift,id:'30000000-0000-4000-8000-000000000003',fields:{...shift.fields,title:'Über Arbeit sprechen',date:'2026-12-03',time:'15:00',endTime:'15:30',kind:'Termin'}},
@@ -38,10 +42,16 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
     {...baseRecord,id:caseId,section:'Fälle',fields:{title:'Ausbildung'}},
     {...baseRecord,id:'50000000-0000-4000-8000-000000000002',section:'Fälle',fields:{title:'Wohnen'}},
   ];
+  const farFuture=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'}).format(new Date(Date.now()+120*86400000));
   const future = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'})
     .format(new Date(Date.now()+3*86400000));
   const suggested={id:'40000000-0000-4000-8000-000000000001',provider:'microsoft',intake_key:'fixture',
     details:{title:'Unbestätigtes Gespräch',date:day,time:agendaFixture==='typo'?'18:00':'15:00',endTime:'',reason:'Startzeit bitte prüfen',evidence:'Beispielbeleg: Für das Gespräch wäre 15 Uhr möglich.'}};
+  if (conflict) suggested.details={title:'Arzttermin',date:day,time:'17:00',endTime:'',location:'Praxis Nord',
+    reason:agendaFixture==='conflict-cancel' ? 'Absage oder Verschiebung' : 'Mögliche Terminänderung',
+    evidence:agendaFixture==='conflict-cancel' ? 'Ihr Termin wurde abgesagt.' : 'Ihr Arzttermin findet neu um 17:00 Uhr statt.',
+    conflicts:[{id:doctor.id,reason:'Mögliche Terminänderung',date:day,time:'16:00',revision:4}]};
+  if (agendaFixture==='conflict-future') suggested.details={...suggested.details,date:farFuture,conflicts:[]};
   const user={id:userId,email:account,role:'authenticated',aud:'authenticated',user_metadata:homeFixture === 'confirmed' ?
     {'lifecase_sleep_morning_2026-12-03':{date:'2026-12-03',wake:'07:30'}} : {},app_metadata:{}};
   const payload=Buffer.from(JSON.stringify({sub:userId,aal:'aal2',exp:Math.round(Date.now()/1000)+3600})).toString('base64url');
@@ -82,17 +92,32 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
         assert.equal(url.searchParams.get('revision'),'eq.2');
         row={...row,...req.postDataJSON(),revision:3};return json(route,[row]);
       }
-      return json(route,single?row:agendaFixture==='scan'?[row,...cases,...scanWrites]:agendaFixture?[row,shift,...tomorrowRows]:[row,...tomorrowRows]);
+      return json(route,single?row:agendaFixture==='scan'?[row,...cases,...scanWrites]:agendaFixture?[row,shift,...(conflict?[doctor]:[]),...tomorrowRows]:[row,...tomorrowRows]);
     }
-    if (url.pathname.endsWith('/lifecase_appointment_suggestions') && agendaFixture) return json(route,agendaFixture==='multiple'?[suggested,{...suggested,id:'40000000-0000-4000-8000-000000000002',details:{...suggested.details,title:'Zweiter Vorschlag',time:'16:00'}}]:[suggested]);
+    if (url.pathname.endsWith('/lifecase_appointment_suggestions') && agendaFixture) return json(route,!proposalPending?[]:agendaFixture==='multiple'?[suggested,{...suggested,id:'40000000-0000-4000-8000-000000000002',details:{...suggested.details,title:'Zweiter Vorschlag',time:'16:00'}}]:[suggested]);
+    if (url.pathname.endsWith('/rpc/lifecase_decide_appointment') && conflict) {
+      const p=req.postDataJSON();decisionWrites.push(p);
+      if (!proposalPending) return json(route,{message:'Vorschlag nicht mehr offen'},409);
+      if (p.p_decision==='dismiss') { proposalPending=false;return json(route,{status:'dismissed',record:null}); }
+      assert.equal(p.p_suggestion,suggested.id);
+      assert.equal(p.p_decision,'update');
+      assert.equal(p.p_target,doctor.id);
+      assert.equal(p.p_revision,doctor.revision);
+      assert.equal(p.p_title,null);
+      doctor={...doctor,revision:doctor.revision+1,fields:{...doctor.fields,date:p.p_date,time:p.p_time,endTime:p.p_end_time,location:p.p_location}};
+      proposalPending=false;return json(route,{status:'accepted',record:doctor});
+    }
     if (url.pathname.includes('/rpc/') && req.method()==='POST') calendarWrites.push(req.postDataJSON());
     if (url.pathname.startsWith('/rest/v1/')) return json(route,[]);
     if (url.pathname.endsWith('/lifecase-connect')){
       const p=req.postDataJSON();
       switch(p.action){
         case 'status': return json(route,{accounts:{microsoft:{connected:true,available:true,email:account,accountRef:'account',mailDrafts:allowed}},callback:''});
-        case 'calendar': return json(route,{events:agendaFixture?[{id:'outlook-appointment',provider:'microsoft',date:day,endDate:day,time:'09:00',endTime:'09:30',title:'Bestätigter Termin'},
-          ...(homeFixture?[{id:'outlook-holiday',provider:'microsoft',date:day,endDate:day,time:'',endTime:'',allDay:true,title:'Feiertag'}]:[])]:[]});
+        case 'calendar': { calendarRequests.push(p);
+          if (agendaFixture==='conflict-partial') return json(route,{problem:'Kalender nicht erreichbar'},503);
+          if (agendaFixture==='conflict-future' && p.from<=farFuture && p.through>=farFuture) return json(route,{events:[{id:'future-doctor',provider:'microsoft',date:farFuture,endDate:farFuture,time:'16:00',endTime:'16:30',title:'Arzttermin'}]});
+          return json(route,{events:agendaFixture?[{id:'outlook-appointment',provider:'microsoft',date:day,endDate:day,time:'09:00',endTime:'09:30',title:'Bestätigter Termin'},
+          ...(homeFixture?[{id:'outlook-holiday',provider:'microsoft',date:day,endDate:day,time:'',endTime:'',allDay:true,title:'Feiertag'}]:[])]:[]}); }
         case 'assistant-status': return json(route,{available:true});
         case 'assistant-briefing': briefingCalls.push(p); return json(route,{action:'briefing',text:'Dein Überblick.',help:''});
         case 'mail': return json(route,{rows:[],next:''});
@@ -126,7 +151,7 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
     await page.getByRole('textbox',{name:'Deine Nachricht'}).fill(text);
     await page.getByRole('button',{name:'Nachricht senden'}).click();
   };
-  return {page,context,writes,errors,calendarWrites,AI,briefingCalls,scanWrites,caseId,future,ask,get row(){return row;},get logins(){return logins;},get refreshes(){return refreshes;},get patches(){return patches;},
+  return {page,context,writes,errors,calendarWrites,decisionWrites,calendarRequests,farFuture,get doctor(){return doctor;},AI,briefingCalls,scanWrites,caseId,future,ask,get row(){return row;},get logins(){return logins;},get refreshes(){return refreshes;},get patches(){return patches;},
     grant:()=>{assert.equal(ready,true);assert.equal(confirmScope.separateWindow,true);allowed=true;}};
 }
 test('shared iPhone-sized browser tab keeps its draft and login through provider consent',async t=>{
@@ -504,4 +529,80 @@ test('page titles stay clear of the header tools and never widen a small screen'
     }
   }
   assert.deepEqual(f.errors,[]);
+});
+
+
+async function openMailConflict(f) {
+  await f.page.getByRole('button',{name:'Mehr',exact:true}).click();
+  await f.page.locator('[data-view="Entscheidungen"]:visible').first().click();
+  await f.page.getByRole('button',{name:'Vorschlag und Quelle prüfen'}).waitFor();
+  await f.page.getByRole('button',{name:'Vorschlag und Quelle prüfen'}).click();
+  await f.page.getByRole('heading',{name:'Terminvorschlag prüfen'}).waitFor();
+}
+test('new 17:00 doctor email versus existing 16:00 shows both times with source, then changes only explicitly chosen entry',async t=>{
+  const f=await fixture(t,false,'conflict');
+  await openMailConflict(f);
+  const dialog=f.page.locator('dialog');
+  await dialog.getByText(/Mögliche Terminänderung. Bis zu deiner Bestätigung/).waitFor();
+  await dialog.getByText(/Vorhanden: Arzttermin.*16:00/).waitFor();
+  await dialog.getByText(/Neu laut E-Mail \(Outlook\)/).waitFor();
+  await dialog.getByText(/Arzttermin.*17:00/).first().waitFor();
+  assert.deepEqual(f.decisionWrites,[]);
+  assert.deepEqual(f.calendarWrites,[]);
+  const select=dialog.locator('select[name=targetId]');
+  assert.equal(await select.inputValue(),'');
+  await dialog.getByRole('button',{name:'Ausgewählte Entscheidung bestätigen'}).click();
+  assert.deepEqual(f.decisionWrites,[]);
+  await select.selectOption(f.doctor.id);
+  await dialog.getByRole('button',{name:'Ausgewählte Entscheidung bestätigen'}).click();
+  await f.page.getByText(/Bestehender Termin abgeglichen/).waitFor();
+  assert.equal(f.decisionWrites.length,1);
+  assert.equal(f.doctor.fields.time,'17:00');assert.equal(f.doctor.fields.title,'Arzttermin');
+  assert.deepEqual(f.doctor.fields.caseIds,['case-test']);assert.deepEqual(f.doctor.fields.personIds,['person-test']);
+  assert.equal(f.doctor.fields.notes,'Eigene Notiz');
+  await f.page.getByRole('button',{name:'Vorschlag und Quelle prüfen'}).waitFor({state:'detached'});
+  assert.deepEqual(f.calendarWrites,[]);
+  await f.page.getByRole('button',{name:'Aktualisieren',exact:true}).click();
+  await f.page.getByRole('button',{name:'Vorschlag und Quelle prüfen'}).waitFor({state:'detached'});
+  assert.equal(f.decisionWrites.length,1);assert.deepEqual(f.errors,[]);
+});
+
+test('declining a changed mail leaves the 16:00 record untouched and the proposal closed',async t=>{
+  const f=await fixture(t,false,'conflict');
+  await openMailConflict(f);
+  await f.page.locator('dialog').getByRole('button',{name:'Vorschlag verwerfen'}).click();
+  await f.page.getByRole('button',{name:'Vorschlag und Quelle prüfen'}).waitFor({state:'detached'});
+  assert.equal(f.decisionWrites.length,1);assert.equal(f.decisionWrites[0].p_decision,'dismiss');
+  assert.equal(f.doctor.fields.time,'16:00');assert.equal(f.doctor.revision,4);
+  assert.deepEqual(f.calendarWrites,[]);assert.deepEqual(f.errors,[]);
+});
+
+test('explicit cancellation is shown for review but never writes or deletes a calendar entry',async t=>{
+  const f=await fixture(t,false,'conflict-cancel');
+  await openMailConflict(f);
+  const dialog=f.page.locator('dialog');
+  await dialog.getByText(/LifeCase ändert oder löscht keinen Termin/).waitFor();
+  assert.equal(await dialog.locator('[type=submit]').count(),0);
+  assert.deepEqual(f.decisionWrites,[]);assert.equal(f.doctor.fields.time,'16:00');
+  assert.deepEqual(f.errors,[]);
+});
+
+
+test('a failed connected calendar review is visibly incomplete and does not allow confirming a potential duplicate',async t=>{
+  const f=await fixture(t,false,'conflict-partial');
+  await openMailConflict(f);
+  const dialog=f.page.locator('dialog');
+  await dialog.getByText(/Mindestens ein verbundener Kalender konnte nicht abgeglichen/).waitFor();
+  assert.equal(await dialog.locator('[type=submit]').count(),0);
+  assert.deepEqual(f.decisionWrites,[]);assert.equal(f.doctor.fields.time,'16:00');
+});
+
+test('reviewing a mail beyond the home calendar cache fetches the proposal week and blocks a duplicate external appointment',async t=>{
+  const f=await fixture(t,false,'conflict-future');
+  await openMailConflict(f);
+  const dialog=f.page.locator('dialog');
+  await dialog.getByText(/Vorhanden: Arzttermin.*16:00.*Outlook-Kalender/).waitFor();
+  assert.ok(f.calendarRequests.some(request=>request.from<=f.farFuture && request.through>=f.farFuture));
+  assert.equal(await dialog.locator('[type=submit]').count(),0);
+  assert.deepEqual(f.decisionWrites,[]);
 });
