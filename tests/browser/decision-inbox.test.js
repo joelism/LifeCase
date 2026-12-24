@@ -57,6 +57,7 @@ async function fixture(t, external=false) {
         rows.push(row);
         return json(route,row);
       }
+      if (url.searchParams.has('fields->>intakeKey')) return json(route,rows.filter(r=>'eq.'+r.fields?.intakeKey===url.searchParams.get('fields->>intakeKey')));
       const id=url.searchParams.get('id')?.slice(3);
       return json(route,id?rows.find(r=>r.id===id):rows);
     }
