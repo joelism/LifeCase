@@ -54,7 +54,7 @@ async function status(user) {
   const entries = await Promise.all(Object.keys(providers).map(async provider => {
     const [config, link] = await Promise.all([vault('config', user, provider), vault('status', user, provider)]);
     const stored = provider !== 'drive' && link?.connected ? await vault('read', user, provider) : null;
-    return [provider, { available: isConfigured(config), ...link, accountRef: stored?.account || '', calendarWrite: stored?.tokens?.calendarWrite === true, mailDrafts: stored?.tokens?.mailDrafts === true }];
+    return [provider, { available: isConfigured(config), ...link, accountRef: provider === 'drive' ? String(link?.email || '').toLowerCase() : stored?.account || '', calendarWrite: stored?.tokens?.calendarWrite === true, mailDrafts: stored?.tokens?.mailDrafts === true }];
   }));
   return { accounts: Object.fromEntries(entries), callback };
 }
@@ -102,9 +102,23 @@ async function callbackRequest(url) {
     return back('failed');
   }
 }
-async function activeLink(user, provider) {
+// Optional Drive account identity prevents a stale selection from being read through
+// a newly connected Google account. Legacy clients without account still work.
+function expectedDriveAccount(values) {
+  if (values.account === undefined || values.account === null || values.account === '') return '';
+  if (typeof values.account !== 'string' || values.account.length > 320 || !values.account.trim() || /\s/u.test(values.account.trim())) {
+    throw new Failure(400, 'Ungültiges Drive-Konto.');
+  }
+  return values.account.trim().toLowerCase();
+}
+function ensureExpectedDriveAccount(link, expected) {
+  if (expected && link?.account !== expected) throw new Failure(409, 'Das Drive-Konto wurde gewechselt. Lade die Dateiauswahl erneut.');
+  return link;
+}
+async function activeLink(user, provider, expectedDrive = '') {
   const link = await vault('read', user, provider);
   if (!link) throw new Failure(409, 'Verbinde das Konto zuerst in LifeCase.');
+  ensureExpectedDriveAccount(link, expectedDrive);
   if (link.tokens.expires > Date.now() + 70000) return link;
   const cfg = await vault('config', user, provider);
   if (!isConfigured(cfg)) throw new Failure(409, 'Die Anbieterregistrierung für LifeCase fehlt.');
@@ -113,7 +127,7 @@ async function activeLink(user, provider) {
     tokens = await exchange(provider, cfg, { grant_type: 'refresh_token', refresh_token: link.tokens.refresh }, link.tokens.refresh, link.tokens.calendarWrite === true, link.tokens.mailDrafts === true);
   } catch (error) {
     const newer = await vault('read', user, provider);
-    if (newer && newer.revision !== link.revision && newer.tokens.expires > Date.now()) return newer;
+    if (newer && newer.revision !== link.revision && newer.tokens.expires > Date.now()) return ensureExpectedDriveAccount(newer, expectedDrive);
     throw error;
   }
   const saved = await vault('refresh', user, provider, { revision: link.revision, tokens });
@@ -121,7 +135,7 @@ async function activeLink(user, provider) {
   const newer = await vault('read', user, provider);
   if (!newer) throw new Failure(409, 'Das Konto wurde getrennt.');
   if (newer.account !== link.account) throw new Failure(409, 'Das Konto wurde neu verbunden. Lade die Ansicht erneut.');
-  return newer;
+  return ensureExpectedDriveAccount(newer, expectedDrive);
 }
 async function disconnect(user, provider) {
   const link = await vault('read', user, provider);
@@ -220,7 +234,7 @@ Deno.serve(async req => {
     if (action === 'disconnect') return jsonify(await disconnect(user, provider), 200, headers);
     if (provider === 'drive') {
       if (!['drive-list', 'drive-file'].includes(action)) throw new Failure(400, 'Unbekannte Drive-Aktion.');
-      const link = await activeLink(user, provider);
+      const link = await activeLink(user, provider, expectedDriveAccount(values));
       const folder = arg(values, 'folder', 150);
       if (folder && !/^[\w-]+$/.test(folder)) throw new Failure(400, 'Ungültiger Drive-Ordner.');
       if (action === 'drive-list') return jsonify(await listDriveFiles(link.tokens.access, folder, arg(values, 'query', 160), arg(values, 'cursor', 2048)), 200, headers);
