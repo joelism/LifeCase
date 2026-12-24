@@ -681,7 +681,7 @@ export function makeAssistant(ctx, currentAccounts) {
   }
   function mailQuestion() {
     const items = mailQuestions();
-    if (!items.length) return '';
+    if (!items.length || (history.length && !agendaDay && !showOtherMailQuestions)) return '';
     const shown = items.slice(0, (agendaDay || showOtherMailQuestions) ? 3 : 1);
     return '<div class="assistant-bubble assistant"><p>' + (agendaDay ? 'Noch nicht im Kalender:' : 'Ein Mailtermin braucht deine Prüfung:') + '</p>' +
       shown.map(item => '<p>' + esc(item.title + ' · ' + showDate(item.date) + ' · ' + item.source +
@@ -854,7 +854,8 @@ export function makeAssistant(ctx, currentAccounts) {
         return run(epoch=>showLocalContext(localRequest,epoch),text);
       }
       const mail = mailQuestions();
-      const reply = mail.length ? mailProposalReply(text) : null;
+      const candidateReply = mail.length ? mailProposalReply(text) : null;
+      const reply = candidateReply && (!history.length || agendaDay || showOtherMailQuestions || candidateReply.explicitMail) ? candidateReply : null;
       if (reply) {
         field.value = '';
         pendingMessage = '';
