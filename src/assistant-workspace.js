@@ -1,3 +1,4 @@
+import { selectedAccount, providerCacheIdentity } from './provider-cache.js';
 import { currentMailText } from '../supabase/functions/lifecase-connect/appointment-intake.js';
 import { appointmentCheckIns, checkInQuestion } from './appointment-care.js';
 import { namedRows, normalize, recordSeeds, replyRecipient, shoppingFields } from './assistant-actions.js';
@@ -239,8 +240,14 @@ export function makeWorkspace(ctx, add) {
     if (cmd.operation.startsWith('drive_')) {
       const status=await connection('status'); guard();
       if (!status.accounts?.drive?.connected) return show('Google Drive ist nicht verbunden. Öffne Google Drive in LifeCase und wähle auf dem iPhone bei Bedarf eine Datei über «Dateien».',[navigate('Google Drive')]);
+      const identity=providerCacheIdentity(status.accounts,'drive'), account=selectedAccount(status.accounts,'drive');
       const previous = cmd.position && !cmd.query && results.drive;
-      const hits = previous || (await connection('drive-list',{provider:'drive',query:cmd.query})).rows; guard();
+      if(previous && previous.some(file=>file.sourceIdentity!==identity)) {
+        results.drive=[];
+        return show('Der nummerierte Treffer gehört zu einem anderen Google-Drive-Konto. Suche zuerst erneut.');
+      }
+      const hits = previous || (await connection('drive-list',{provider:'drive',query:cmd.query,...(account?{account}:{})})).rows
+        .map(file=>({...file,sourceIdentity:identity,sourceAccount:account})); guard();
       const select=async file=>{
         guard();
         if(file.folder) return go('Google Drive');
