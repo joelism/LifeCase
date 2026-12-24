@@ -7,9 +7,11 @@ import { openAppointmentDraft, readAppointmentDraft } from './appointment-dialog
 import { assistantChronicleFields, dossierEntries, findAssistantDossier, reviewChronicleDossier } from './assistant-dossiers.js';
 import { archive, records, saveIntakeRecord, saveRecord, message, userError } from './backend.js';
 import { connection } from './connections-api.js';
-import { appointmentDayQuestion, calendarRecordTitle, duplicateAppointment, interpretAppointment, interpretQuickAppointment, interpretTask, interpretWorkShift } from './calendar-assistant.js';
+import { appointmentDayQuestion, calendarRecordTitle, duplicateAppointment, interpretAppointment, interpretQuickAppointment, interpretTask, interpretWorkShift, isReminderCommand } from './calendar-assistant.js';
 import { displayedAgenda, expandEvents, providers } from './connected-model.js';
-import { calendarDayEntries } from './calendar-conflicts.js';
+import { preparationSource } from './planning.js';
+import { calendarDayEntries, uniqueSwissInstant } from './calendar-conflicts.js';
+import { timedPushStatus } from './push.js';
 import { editRecord, errorAt, openDialog } from './editor.js';
 import { icon } from './icons.js';
 import { findLunchSlot, lunchRequest, lunchSlotIsFree } from './lunch.js';
@@ -29,6 +31,8 @@ const prompts = {
   missing_task_title: 'Nenne die Aufgabe, zum Beispiel «Aufgabe: IV anrufen».',
   missing_task_day: 'Nenne die Aufgabe mit Datum, zum Beispiel «Bis Freitag IV anrufen».',
   past_task: 'Dieses Datum liegt in der Vergangenheit. Gib ein neues Datum für die Aufgabe an.',
+  ambiguous_reminder_time: 'Die Uhrzeit ist nicht eindeutig. Nenne einen einzelnen, eindeutigen Zeitpunkt in Schweizer Zeit.',
+  past_reminder_time: 'Die Uhrzeit liegt bereits in der Vergangenheit. Nenne einen zukünftigen Zeitpunkt.',
 };
 const isYes = text => /^(?:ja(?:[, ]+bitte)?|bitte blockieren|blockieren|mach das)[.! ]*$/i.test(text);
 const isNo = text => /^(?:nein(?:[, ]+danke)?|abbrechen)[.! ]*$/i.test(text);
@@ -52,15 +56,16 @@ export function makeAssistant(ctx, currentAccounts) {
   let showOtherMailQuestions = false;
   let quickMessage = '';
   let quickBusy = false;
+  let pendingReminder = null;
   const add = (side, text, record = '', label = 'Eintrag ansehen', modelText = '') => { history = [...history.slice(-11), { side, text, record, label, modelText }]; };
   const workspace = makeWorkspace(ctx,add);
-  function reset() { workspace.reset(); history = []; draft = null; proposal = null; target = ''; busy = false; lastDate = ''; pendingMessage = ''; aiAvailable = null; pendingCase = null; pendingAppointment = null; lastChronicleId = ''; sleepEditingDay = ''; agendaDay = ''; lastAgendaDate = ''; agendaEntries = []; showOtherMailQuestions = false; quickMessage = ''; quickBusy = false; }
+  function reset() { workspace.reset(); history = []; draft = null; proposal = null; target = ''; busy = false; lastDate = ''; pendingMessage = ''; aiAvailable = null; pendingCase = null; pendingAppointment = null; lastChronicleId = ''; sleepEditingDay = ''; agendaDay = ''; lastAgendaDate = ''; agendaEntries = []; showOtherMailQuestions = false; quickMessage = ''; quickBusy = false; pendingReminder = null; }
 
   function openSleepQuestion() {
     const sleep = ctx.sleepCheckIn();
     if (!sleep) return null;
     if (sleep.plan.morning === sleepEditingDay) return sleep;
-    return sleep.plan.status === 'question' && !proposal && !pendingAppointment && !pendingCase && !draft ? sleep : null;
+    return sleep.plan.status === 'question' && !proposal && !pendingAppointment && !pendingCase && !draft && !pendingReminder ? sleep : null;
   }
   function sleepMessage({ plan }) {
     return [sleepQuestion(plan, ctx.name()), sleepCalendarNote(plan)].filter(Boolean).join(' ');
@@ -94,9 +99,13 @@ export function makeAssistant(ctx, currentAccounts) {
     const from = shiftDate(date, -1);
     const through = shiftDate(date, horizon);
     const [originals, answers] = await Promise.all([records(), Promise.allSettled(keys.map(provider => connection('calendar', { provider, from, through })))]);
-    const incomplete = !latest || answers.some(answer => answer.status === 'rejected');
+    const validEvent=(event,key)=>event&&event.provider===key&&typeof event.id==='string'&&typeof event.title==='string'&&
+      /^\d{4}-\d{2}-\d{2}$/.test(event.date)&&/^\d{4}-\d{2}-\d{2}$/.test(event.endDate)&&event.date<=event.endDate;
+    const incomplete = !latest || answers.some((answer,index) => answer.status === 'rejected'||!Array.isArray(answer.value?.events)||
+      answer.value.events.some(event=>!validEvent(event,keys[index])));
     if (strict && incomplete) throw userError('Ein Kalender ist gerade nicht erreichbar. Versuche die Prüfung erneut.');
-    const events = answers.flatMap(answer => answer.status === 'fulfilled' ? expandEvents(answer.value.events, from, through) : []);
+    const events = answers.flatMap((answer,index) => answer.status === 'fulfilled'&&Array.isArray(answer.value?.events) ?
+      expandEvents(answer.value.events.filter(event=>validEvent(event,keys[index])), from, through) : []);
     const destinations = keys.filter(key => latest[key].calendarWrite);
     return { originals, events, destinations, entries: displayedAgenda(originals, events), incomplete };
   }
@@ -347,9 +356,15 @@ export function makeAssistant(ctx, currentAccounts) {
     draw();
     field.focus();
   }
-  async function addTask(result, epoch, dossier = null) {
+  async function addTask(result, epoch, dossier = null, explicitReminder = false) {
     if (result.status !== 'ready') { add('assistant', prompts[result.status]); return; }
-    const fields = result.fields;
+    const fields = { ...result.fields };
+    // A model action never grants timed-device notification authority.
+    if (!explicitReminder) delete fields.timedReminderRequested;
+    if (fields.timedReminderRequested === true) {
+      const due = uniqueSwissInstant(fields.date, fields.time);
+      if (due == null || due <= Date.now()) { add('assistant', 'Die gewünschte Uhrzeit ist nicht mehr eindeutig oder liegt in der Vergangenheit. Bitte nenne einen neuen Zeitpunkt.'); return; }
+    }
     const hash = await sha256(new Blob([JSON.stringify([fields.kind, fields.date, fields.time, fields.title.toLocaleLowerCase('de-CH'), ...(dossier ? [dossier.id] : [])])]));
     if (epoch !== ctx.epoch()) return;
     let saved = await saveIntakeRecord({ ...fields, intakeKey: 'task-chat:' + hash, intakeSource: 'Terminassistent' });
@@ -358,10 +373,47 @@ export function makeAssistant(ctx, currentAccounts) {
     if (epoch !== ctx.epoch()) return;
     ctx.addRecord(saved);
     if (saved.fields.status === 'Erledigt') add('assistant', '«' + nameOf(saved) + '» ist bereits als erledigt markiert.', saved.id,'Eintrag ansehen','LifeCase hat den Aufgabenstatus lokal geprüft.');
-    else add('assistant', '«' + nameOf(saved) + '» steht ' + (fields.date ?
-      'am ' + showDate(fields.date) + (fields.time ? ' um ' + fields.time + ' Uhr' : '') + ' in deiner Planung.' :
-      'unter «Aufgaben ohne Datum» in «Meine Woche».') + (dossier ? '\nDossier «' + nameOf(dossier) + '».' : ''), saved.id,'Eintrag ansehen','LifeCase hat die ausdrücklich gewünschte Aufgabe lokal gespeichert.');
+    else {
+      let reminderNote = '';
+      if (fields.timedReminderRequested === true) {
+        const device = await timedPushStatus().catch(() => null);
+        if (epoch !== ctx.epoch()) return;
+        if (saved.fields.timedReminderRequested !== true) {
+          reminderNote = '\nDieser gleichlautende Eintrag war bereits vorhanden. Es wurde keine neue zeitgesteuerte Push-Erinnerung angelegt.';
+        } else if (device?.enabled && Number.isFinite(Date.parse(saved.created_at)) && Date.parse(saved.created_at) >= Date.parse(device.activatedAt)) {
+          reminderNote = '\nFür dieses Gerät ist die Push-Erinnerung zur gewünschten Uhrzeit vorgemerkt. Die Zustellung kann sich verzögern.';
+        } else if (device?.enabled) {
+          reminderNote = '\nDieser Eintrag ist nicht als neue Erinnerung nach der Geräteaktivierung bestätigt; ich kann dafür keine Push-Zustellung zusagen.';
+        } else {
+          reminderNote = '\nNur in LifeCase gespeichert; eine Push-Zustellung auf diesem Gerät ist nicht aktiviert oder nicht bestätigt. Unter «Erinnerungen» kannst du zeitgesteuerte Pushs für künftig neu erstellte Erinnerungen aktivieren.';
+        }
+      }
+      add('assistant', '«' + nameOf(saved) + '» steht ' + (fields.date ?
+        'am ' + showDate(fields.date) + (fields.time ? ' um ' + fields.time + ' Uhr' : '') + ' in deiner Planung.' :
+        'unter «Aufgaben ohne Datum» in «Meine Woche».') + (dossier ? '\nDossier «' + nameOf(dossier) + '».' : '') + reminderNote,
+        saved.id,'Eintrag ansehen','LifeCase hat die ausdrücklich gewünschte Aufgabe lokal gespeichert.');
+    }
     draft = null;
+  }
+  async function reviewReminder(result, epoch) {
+    if (result.status !== 'ready') { add('assistant', prompts[result.status] || prompts.unsupported); return; }
+    const fields = result.fields;
+    const timed = fields.timedReminderRequested === true;
+    const device = timed ? await timedPushStatus().catch(() => null) : null;
+    if (epoch !== ctx.epoch()) return;
+    pendingReminder = result;
+    const detail = timed ? (device?.enabled ?
+      'Zeitgesteuerte Push-Erinnerungen sind auf diesem Gerät aktiv. Bei einer neuen Erinnerung ist eine Zustellung zur angegebenen Zeit vorgesehen; sie kann sich verzögern.' :
+      'Die Erinnerung wird in LifeCase gespeichert. Ein zeitgesteuerter Push auf diesem Gerät ist nicht aktiv oder nicht bestätigt. Unter «Erinnerungen» kannst du Pushs für künftig neu erstellte Erinnerungen aktivieren.') :
+      'Ohne Uhrzeit bleibt dies eine Erinnerung in deiner Tagesplanung; es wird kein zeitgesteuerter Push angelegt.';
+    add('assistant', 'Bitte prüfe die Erinnerung: «' + fields.title + '» am ' + showDate(fields.date) +
+      (fields.time ? ' um ' + fields.time + ' Uhr' : '') + '.\n' + detail + '\nSoll ich sie speichern?');
+  }
+  async function confirmReminder(epoch) {
+    const reminder = pendingReminder;
+    if (!reminder) return;
+    await addTask(reminder, epoch, null, true);
+    if (epoch === ctx.epoch()) pendingReminder = null;
   }
   async function useOpenAI(epoch, question, fallback) {
     const pending = pendingAppointment?.original || draft;
@@ -436,10 +488,10 @@ export function makeAssistant(ctx, currentAccounts) {
         'In welchem Dossier soll ich den privaten Nachtrag festhalten?');
       return;
     }
-    pendingCase = { intent, choices, mayCreate: mayCreate && !['case_overview','prepare_local'].includes(intent.action) };
+    pendingCase = { intent, choices, mayCreate: mayCreate && !['case_overview','prepare_local','case_document'].includes(intent.action) };
     add('assistant', choices.length ?
       'Welches Dossier meinst du?' :
-      mayCreate && !['case_overview','prepare_local'].includes(intent.action) ? 'Das Dossier wurde nicht gefunden. Du kannst es hier anlegen.' :
+      mayCreate && !['case_overview','prepare_local','case_document'].includes(intent.action) ? 'Das Dossier wurde nicht gefunden. Du kannst es hier anlegen.' :
       'Ich finde hier kein passendes Dossier. Nenne mir den Dossiernamen.');
   }
   async function chooseDossier(id, epoch) {
@@ -467,6 +519,12 @@ export function makeAssistant(ctx, currentAccounts) {
     if (intent.action === 'prepare_local') {
       pendingCase=null;
       return showPreparation(intent.prepRequest,epoch,dossier);
+    }
+    if(intent.action==='case_document') {
+      pendingCase=null;
+      // The existing source chooser requires deliberate selection before
+      // any linked note/file is read, and gives exact quotations and page labels.
+      return workspace.execute({operation:'record_answer',query:nameOf(dossier),section:'Fälle',dossierId:dossier.id},intent.question,epoch);
     }
     if (intent.action === 'case_overview') {
       const latest = await records();
@@ -540,14 +598,29 @@ export function makeAssistant(ctx, currentAccounts) {
     agendaEntries = result.entries.filter(item => item.state === 'Offen');
   }
   async function showPreparation(request,epoch,dossier=null){
-    const rows=await records();
+    const day=request.day||today();
+    const result=await agendaFor(day,false,request.day?1:30);
     if(epoch!==ctx.epoch())return;
-    workspace.offerPreparations(localPreparationCandidates(rows,request,new Date(),dossier),epoch,{dossier});
+    const candidates=localPreparationCandidates(result.originals,request,new Date(),dossier,result.events);
+    const refreshExternal=async item=>{
+      const current=await agendaFor(item.date,false,1);
+      if(epoch!==ctx.epoch())return;
+      const event=current.events.find(event=>{
+        const src=preparationSource({external:event,kind:'Termin'});
+        return src?.key===item.sourceKey && event.date===item.date;
+      });
+      if(!event||event.lifeCasePause||event.allDay||event.busy===false)throw userError('Der externe Termin konnte nicht erneut bestätigt werden. Prüfe den Kalender und frage erneut.');
+      const src=preparationSource({external:event,kind:'Termin'});
+      if(src.time!==item.time||src.title!==item.title)throw userError('Der externe Termin hat sich geändert. Frage noch einmal nach der Vorbereitung.');
+      return event;
+    };
+    workspace.offerPreparations(candidates,epoch,{dossier,incomplete:result.incomplete,refreshExternal});
   }
   async function showLocalContext(request,epoch) {
     if(request.kind==='clarify') {add('assistant',request.reply);return;}
     if(request.kind==='agenda') return showAgenda(request.day,epoch,request);
     if(request.kind==='case') return resolveDossier({action:'case_overview',caseQuery:request.query},epoch);
+    if(request.kind==='case_document') return resolveDossier({action:'case_document',caseQuery:request.query,question:request.question},epoch);
     if(request.kind==='prepare'){
       if(request.caseQuery)return resolveDossier({action:'prepare_local',caseQuery:request.caseQuery,prepRequest:request},epoch);
       return showPreparation(request,epoch);
@@ -579,7 +652,7 @@ export function makeAssistant(ctx, currentAccounts) {
     }
   }
   function mailQuestions() {
-    if (busy || pendingCase || pendingAppointment || proposal || draft) return [];
+    if (busy || pendingCase || pendingAppointment || proposal || draft || pendingReminder) return [];
     const date = agendaDay || today();
     return pendingAgenda(ctx.mailSuggestions(), date, agendaDay ? date : shiftDate(date, 7));
   }
@@ -621,7 +694,9 @@ export function makeAssistant(ctx, currentAccounts) {
       '<div class="assistant-tools"><div class="actions">' +
       button('Termin prüfen', 'care-review', '', 'calendar', 'primary') + button('Entwurf verwerfen', 'care-discard') +
       '</div></div>' : '';
-    return '<p class="hint assistant-running">' + status + '</p>' + (history.length || !sleep ? messages : '') + starters + caseControls + appointmentControls + (!busy ? workspace.buttons() : '') +
+    const reminderControls = !busy && pendingReminder ? '<div class="assistant-tools"><div class="actions">' +
+      button('Erinnerung speichern', 'timed-reminder-confirm', '', 'check', 'primary') + button('Verwerfen', 'timed-reminder-discard') + '</div></div>' : '';
+    return '<p class="hint assistant-running">' + status + '</p>' + (history.length || !sleep ? messages : '') + starters + caseControls + appointmentControls + reminderControls + (!busy ? workspace.buttons() : '') +
       (!busy ? controls + sleepBubble(sleep) + mailQuestion() : '<p class="hint assistant-running" role="status">Einen Moment …</p>');
   }
   function open(autoLunch = false, sleepDay = '') {
@@ -710,6 +785,8 @@ export function makeAssistant(ctx, currentAccounts) {
         else run(epoch => chooseDossier(id, epoch));
         return;
       }
+      if (control?.hasAttribute('data-timed-reminder-confirm')) { run(confirmReminder); return; }
+      if (control?.hasAttribute('data-timed-reminder-discard')) { pendingReminder = null; add('assistant', 'Entwurf verworfen.'); draw(); return; }
       if (control?.hasAttribute('data-assistant-mail-review')) { ctx.reviewMailSuggestion(control.dataset.assistantMailReview); return; }
       if (control?.hasAttribute('data-care-review')) { reviewAppointment(); return; }
       if (control?.hasAttribute('data-care-discard')) {
@@ -729,6 +806,22 @@ export function makeAssistant(ctx, currentAccounts) {
       const text = field.value.trim();
       if (!text) return;
       const question = shownSleep;
+      if (pendingReminder && (isYes(text) || isNo(text))) {
+        field.value = ''; pendingMessage = ''; add('user', text);
+        if (isNo(text)) { pendingReminder = null; add('assistant', 'Entwurf verworfen.'); draw(); return; }
+        return run(confirmReminder);
+      }
+      // A direct reminder is parsed locally before consulting the model. It
+      // acquires no scheduling permission from probabilistic interpretation.
+      if (isReminderCommand(text) && !isReadOnlyQuestion(text)) {
+        workspace.clear(); field.value = ''; pendingMessage = '';
+        agendaDay = ''; agendaEntries = []; showOtherMailQuestions = false;
+        pendingReminder = null; pendingCase = null; pendingAppointment = null; proposal = null; draft = null;
+        add('user', text);
+        if (uncertainInput(text)) { add('assistant', 'Bitte bestätige einen eindeutigen Zeitpunkt für die Erinnerung. Ich habe nichts gespeichert.'); draw(); return; }
+        return run(epoch => reviewReminder(interpretTask(text), epoch), text);
+      }
+      pendingReminder = null;
       const localRequest=localContextRequest(text,new Date(),lastAgendaDate);
       if(localRequest) {
         workspace.clear();
