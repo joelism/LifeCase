@@ -44,7 +44,7 @@ const app=makeWorkspace(ctx,(side,text,_a,_b,model)=>messages.push({text,model})
 
 test('v3 uses a structured workspace command and rejects invented tools, dates and sections',async()=>{
   const cmd=command('shopping_add',{pairs:[item('Milch','2 Liter'),item('Brot')]});
-  const res=await askAssistant({apiKey:'unit-test',values:{intentVersion:3,messages:[{role:'user',content:'Setz Milch und Brot auf die Liste'}]},transport:async(_url,options)=>{
+  const res=await askAssistant({apiKey:'unit-test',values:{intentVersion:3,messages:[{role:'user',content:'Setz 2 Liter Milch und Brot auf die Liste'}]},transport:async(_url,options)=>{
     const b=JSON.parse(options.body);assert.equal(b.text.format.strict,true);assert.match(b.instructions,/mail_draft/);
     return completed({command:cmd});
   }});

@@ -150,8 +150,8 @@ function dateIsGrounded(day, source, request='') {
 
 const clearCorrection = /^(?:\s*(?:nein|sorry|korrektur|stattdessen|doch|nicht|ich meinte)[,:\s]+|\s*(?:um|gegen|bis)\b)/iu;
 // Independent evidence check: a model's proposal is not authority to mutate data.
-const mutationVerb = /\b(?:eintragen|erfassen|speichern|notieren|festhalten|hinterlegen|anlegen|hinzufügen|planen|blockieren|verschieben|verlegen|ändern|korrigieren|archivieren|löschen|entfernen|markieren|schreiben|entwerfen|bestätigen|erinnern|übernehmen|importieren|ablegen|antworten|vorbereiten)\b/iu;
-const imperative = /^(?:bitte\s+)?(?:trag(?:e)?\b|erfass\p{L}*\b|speicher\p{L}*\b|notier\p{L}*\b|halt\p{L}*\b|hinterleg\p{L}*\b|leg\p{L}*\b|füg\p{L}*\b|plan\p{L}*\b|blockier\p{L}*\b|verschieb\p{L}*\b|verleg\p{L}*\b|änder\p{L}*\b|korrigier\p{L}*\b|archivier\p{L}*\b|lösch\p{L}*\b|entfern\p{L}*\b|markier\p{L}*\b|schreib\p{L}*\b|erinner\p{L}*\b|setz\p{L}*\b|übernimm\b|importier\p{L}*\b|entwirf\b|antwort\p{L}*\b)/iu;
+const mutationVerb = /\b(?:eintragen|erfassen|speichern|notieren|festhalten|hinterlegen|anlegen|hinzufügen|planen|blockieren|verschieben|verlegen|ändern|korrigieren|archivieren|löschen|entfernen|markieren|schreiben|entwerfen|bestätigen|erinnern|übernehmen|importieren|ablegen|antworten|vorbereiten|abhaken|abstreichen|streichen|ergänzen|erledigen|abschliessen|abschließen|kaufen|umbenennen)\b/iu;
+const imperative = /^(?:bitte\s+)?(?:trag(?:e)?\b|erfass\p{L}*\b|speicher\p{L}*\b|notier\p{L}*\b|halt\p{L}*\b|hinterleg\p{L}*\b|leg\p{L}*\b|füg\p{L}*\b|plan\p{L}*\b|blockier\p{L}*\b|verschieb\p{L}*\b|verleg\p{L}*\b|änder\p{L}*\b|korrigier\p{L}*\b|archivier\p{L}*\b|lösch\p{L}*\b|entfern\p{L}*\b|markier\p{L}*\b|schreib\p{L}*\b|erinner\p{L}*\b|setz\p{L}*\b|übernimm\b|importier\p{L}*\b|entwirf\b|antwort\p{L}*\b|hak\p{L}*\b|streich\p{L}*\b|ergänz\p{L}*\b|erledig\p{L}*\b|kauf\p{L}*\b)/iu;
 const questionStart = /^(?:bitte\s+)?(?:was|welch\p{L}*|wann|wo|wie|wieviel|warum|weshalb|habe? ich|hab ich|hätte ich|muss ich|müsste ich|soll ich|kann ich|darf ich|bin ich|ist|sind|steht|stehen|gibt es|kannst du|könntest du|würdest du|zeige?|schau|such\p{L}*|find\p{L}*|prüf\p{L}*|lies|liste)\b/iu;
 // Indirect information requests and uncertain statements are not commands, even if their
 // subordinate clause contains a mutation verb (e.g. "ob ich ... eintragen muss").
@@ -168,7 +168,61 @@ function explicitMutationRequest(text) {
 }
 const readOnlyQuestion = text => indirectReadOrUncertain(text) || (!explicitMutationRequest(text) && (text.includes('?') || questionStart.test(text.trim())));
 const mutatingOperation = /^(?:record_(?:create|edit|archive)|shopping_(?:create|add|check|uncheck|remove)|mail_(?:draft|reply|file|plan)|drive_import)$/;
-const editingExisting = /^(?:bitte\s+)?(?:verschieb\p{L}*|verleg\p{L}*|korrigier\p{L}*|änder\p{L}*)\b/iu;
+// Existing-record intent can occur anywhere in a polite command; it is never
+// evidence for creating a second record. Past-completion statements are edits,
+// not new tasks or unrelated shopping confirmations.
+const editVerb = /(?<!\p{L})(?:verschieb\p{L}*|verleg\p{L}*|korrigier\p{L}*|änder\p{L}*|umbenenn\p{L}*|erledig\p{L}*|abgehakt|abhak\p{L}*|abgeschlossen|abschliess\p{L}*|abschließ\p{L}*|bezahlt|stornier\p{L}*|absag\p{L}*|abgesagt|archivier\p{L}*|lösch\p{L}*|entfern\p{L}*)(?!\p{L})/iu;
+const appendIntent = /(?<!\p{L})(?:ergänz\p{L}*|hinzufüg\p{L}*|nachtrag|dazu kommt|hinzu kommt|füge\b.{0,140}\bhinzu|fügen\b.{0,140}\bhinzu)(?!\p{L})/iu;
+const editingExisting = {test:text=>editVerb.test(text)||appendIntent.test(text)};
+// A separately requested task/reminder can mention a later edit as its subject;
+// that is not an instruction to modify the existing record now.
+const explicitNewTask = /^(?:bitte\s+)?(?:(?:kannst|könntest|würdest)\s+du\s+(?:mir\s+)?(?:(?:eine|die|neue)\s+)?(?:Aufgabe|Frist|Erinnerung)\b.{0,170}\b(?:erstellen|anlegen|eintragen|notieren|speichern)\b|(?:erstell\p{L}*|leg\p{L}*|notier\p{L}*|erfass\p{L}*|speicher\p{L}*|trag\p{L}*)\s+(?:mir\s+)?(?:(?:eine|die|neue)\s+){0,2}(?:aufgabe|frist|erinnerung)\b|erinner\p{L}*\s+mich\b)/iu;
+const archiveRequest = /(?<!\p{L})(?:archivier\p{L}*|lösch\p{L}*|entfern\p{L}*|streiche\p{L}*)(?!\p{L})/iu;
+function explicitPositions(text) {
+ const out=new Set();
+ for(const m of text.matchAll(/(?<!\p{L})(?:nummer|nr\.?|position|treffer|eintrag)\s*[:#]?\s*(\d{1,2})\b/giu)) out.add(Number(m[1]));
+ if(/^\s*(?:(?:die|der|das)\s+)?\d{1,2}[.!]?\s*$/iu.test(text)) out.add(Number(text.match(/\d+/u)[0]));
+ const ordinals=['erst','zweit','dritt','viert','fünft','sechst','siebt','acht','neunt','zehnt'];
+ for(const m of text.toLowerCase().matchAll(/(?<!\p{L})(?:die|der|das|den)\s+(erst|zweit|dritt|viert|fünft|sechst|siebt|acht|neunt|zehnt)(?:e|en|er|es)?(?!\p{L})/gu)) {
+  out.add(ordinals.indexOf(m[1])+1);
+ }
+ return out;
+}
+function targetEditTimes(text) {
+ const out=new Set();
+ for(const m of text.matchAll(/(?<!\p{L})(?:auf\s+(?:(?:montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|heute|morgen|übermorgen|\d{1,2}[./]\d{1,2}(?:[./]20\d{2})?\.?)\s+um\s+|um\s+)?|stattdessen\s+(?:um\s+)?|neu\s+um\s+)(\d{1,2})(?:[:.](\d{2}))?(?:\s*uhr\b|(?<=\d:\d{2})(?=\s|$|[,;.!?])|(?=$|[!?]))/giu)) {
+  const h=Number(m[1]),mi=Number(m[2]??0);
+  if(h<24&&mi<60)out.add(String(h).padStart(2,'0')+':'+String(mi).padStart(2,'0'));
+ }
+ return out;
+}
+const shoppingContext = /(?<!\p{L})(?:einkauf\p{L}*|einkaufsliste\p{L}*|liste|artikel)(?!\p{L})/iu;
+const shoppingNegative = /(?<!\p{L})(?:nicht|noch nicht|wieder offen|rückgängig)(?!\p{L})/iu;
+function shoppingCue(op,text) {
+ if(op==='shopping_check') return !shoppingNegative.test(text)&&(
+  /(?<!\p{L})(?:gekauft|eingekauft)(?!\p{L})/iu.test(text) ||
+  /\b(?:hab|habe|haben)\b.{0,120}\bbesorgt\b|\bbesorgt\b.{0,45}\b(?:hab|habe|haben)\b/iu.test(text) ||
+  shoppingContext.test(text)&&/(?<!\p{L})(?:abgehakt|abhak\p{L}*)(?!\p{L})/iu.test(text));
+ if(op==='shopping_uncheck') return /\b(?:nicht\s+gekauft|noch\s+nicht\s+besorgt|wieder\s+offen|nicht\s+erledigt|rückgängig)\b/iu.test(text);
+ if(op==='shopping_add') return /\bwir\s+brauchen\b/iu.test(text)||shoppingContext.test(text)&&/(?<!\p{L})(?:brauch\p{L}*|kauf\p{L}*|hinzufüg\p{L}*|füg\p{L}*|setz\p{L}*|pack\p{L}*|notier\p{L}*|schreib\p{L}*|auf\s+(?:die|meine)\s+(?:einkaufs)?liste)(?!\p{L})/iu.test(text);
+ if(op==='shopping_remove') return shoppingContext.test(text)&&/(?<!\p{L})(?:entfern\p{L}*|lösch\p{L}*|streich\p{L}*|nimm\p{L}*)(?!\p{L})/iu.test(text);
+ if(op==='shopping_create') return shoppingContext.test(text)&&/(?<!\p{L})(?:erstell\p{L}*|anleg\p{L}*|leg\p{L}*|neue\p{L}*|mach\p{L}*)(?!\p{L})/iu.test(text);
+ return false;
+}
+function shoppingEvidence(cmd,latest,messages) {
+ const prior=messages.slice(0,-1).findLast(m=>m.role==='user');
+ const prompt=messages.at(-2)?.role==='assistant'?messages.at(-2).content:'';
+ const continuation=Boolean(prior&&latest.length<=150&&!readOnlyQuestion(latest)&&
+  /\?/.test(prompt)&&shoppingContext.test(prompt)&&/\b(?:welch\p{L}*|was|welche liste)\b/iu.test(prompt)&&
+  shoppingCue(cmd.operation,prior.content)&&!readOnlyQuestion(prior.content));
+ const text=continuation?latest+'\n'+prior.content:latest;
+ if(!shoppingCue(cmd.operation,text)||cmd.operation!=='shopping_create'&&!cmd.pairs.length||
+    cmd.pairs.some(p=>!includesPhrase(latest,p.key)) ||
+    (cmd.query&&!includesPhrase(text,cmd.query))) {
+   return {action:'clarify',reply:'Welche Artikel und welche Einkaufsliste meinst du genau? Ich ändere nur ausdrücklich genannte Artikel.'};
+ }
+ return {...cmd,pairs:cmd.pairs.map(p=>({...p,value:p.value&&includesPhrase(latest,p.value)?p.value:''}))};
+}
 const shortReply = text => clearCorrection.test(text) || /^(?:am\s+)?(?:heute|morgen|übermorgen|montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|\d{1,2}[./]\d{1,2}(?:[./]\d{2,4})?|(?:(?:um|gegen|bis)\s+)?\d{1,2}(?::\d{2}|\s*uhr))[.! ]*$/iu.test(text);
 const clarifyRead = () => ({action:'clarify',reply:'Meinst du eine Auskunft zu deinen bestehenden Einträgen? Ich habe nichts geändert.'});
 function dialogueEvidence(messages) {
@@ -240,12 +294,15 @@ const clearShift = /^(?:(?:heute|morgen|übermorgen|am\s+\S+)\s+)?(?:ich\s+(?:ar
 function workspaceEvidence(cmd, latest, messages, now, lastDate='') {
   const history=dialogueEvidence(messages);
   if(mutatingOperation.test(cmd.operation) && readOnlyQuestion(latest)) return clarifyRead();
-  if (['shopping_check','shopping_uncheck','shopping_remove'].includes(cmd.operation) && cmd.pairs.length>1 &&
-      cmd.pairs.some(p=>!includesPhrase(latest,p.key)) && !/\b(?:alle|beide|alles|sämtliche)\b/iu.test(latest)) {
-    return { action:'clarify',reply:'Welche Artikel möchtest du ändern? Ich ändere nur die genannten Artikel.' };
+  if(mutatingOperation.test(cmd.operation)&&cmd.position>0) {
+    const positions=explicitPositions(latest);
+    if(positions.size!==1||!positions.has(cmd.position)) return {action:'clarify',reply:'Welchen Treffer meinst du? Ich wähle keinen Eintrag ohne deine eindeutige Auswahl.'};
   }
+  if(/^shopping_(?:create|add|check|uncheck|remove)$/.test(cmd.operation)) return shoppingEvidence(cmd,latest,messages);
+  if(cmd.operation==='record_create' && (editingExisting.test(latest)||history.continuation&&editingExisting.test(history.prior)) && !(explicitNewTask.test(history.text)&&cmd.section==='Kalender'&&cmd.pairs.some(p=>p.key==='kind'&&['Aufgabe','Frist','Erinnerung'].includes(p.value)))) return {action:'clarify',reply:'Welchen bestehenden Eintrag möchtest du ändern? Ich erstelle dafür keinen neuen Eintrag.'};
+  if(cmd.operation==='record_archive'&&!archiveRequest.test(history.text)) return {action:'clarify',reply:'Möchtest du diesen Eintrag wirklich archivieren oder nur bearbeiten?'};
+  if(cmd.operation==='record_edit'&&appendIntent.test(history.text)&&cmd.pairs.some(p=>['notes','description','details','goal','assessment','nextSteps','agenda','agreements'].includes(p.key))) return {action:'clarify',reply:'Welchen Text möchtest du ergänzen? Die bisherigen Notizen dürfen dabei nicht ersetzt werden.'};
   if (cmd.section !== 'Kalender' || !['record_create','record_edit'].includes(cmd.operation)) return cmd;
-  if(cmd.operation==='record_create' && editingExisting.test(latest)) return {action:'clarify',reply:'Welchen bestehenden Eintrag möchtest du ändern? Ich erstelle keinen neuen Termin dafür.'};
   if(shortReply(latest)&&!history.continuation&&!explicitMutationRequest(latest)) return {action:'clarify',reply:'Welchen bestehenden Termin oder welche Aufgabe meinst du?'};
   let pairs=cmd.pairs.map(p=>({...p}));
   const fields = Object.fromEntries(pairs.map(p=>[p.key,p.value]));
@@ -256,6 +313,21 @@ function workspaceEvidence(cmd, latest, messages, now, lastDate='') {
     return {action:'clarify',reply:'Meinst du eine Arbeitsschicht? Gib mir bitte den Arbeitsbeginn und das Arbeitsende an.'};
   }
   const latestTimes=explicitTimes(latest);
+  if(cmd.operation==='record_edit'&&editingExisting.test(history.text)) {
+    const targets=targetEditTimes(latest);
+    if(targets.size>1 || latestTimes.size>1&&targets.size!==1) return {action:'clarify',reply:'Welche Uhrzeit ist die neue Startzeit? Die bisherige Uhrzeit bleibt getrennt.'};
+    if(targets.size===1) {
+      const target=[...targets][0];
+      pairs=pairs.filter(p=>p.key!=='time');
+      pairs.push({key:'time',value:target});
+      fields.time=target;
+      // The old time is never the new end. Retain an end only if expressly
+      // requested as a duration or end time, not from the old start.
+      if(!/\b(?:bis|dauer|minuten?|stunden?)\b/iu.test(latest)) {
+        pairs=pairs.filter(p=>!['endTime','endDate'].includes(p.key));fields.endTime='';fields.endDate='';
+      }
+    }
+  }
   if(history.continuation&&fields.time&&latestTimes.size===1&&clearCorrection.test(latest)&&fields.time!==[...latestTimes][0]) {
     fields.time=[...latestTimes][0];
     pairs=pairs.map(p=>p.key==='time'?{...p,value:fields.time}:p).filter(p=>!['endTime','endDate'].includes(p.key));
@@ -312,6 +384,7 @@ export function assistantIntent(result, now = new Date(), messages = [], sleepEn
   const addition = isChronicleAddition(latest);
   const history=dialogueEvidence(messages);
   if(['appointment','task','chronicle','sleep'].includes(action)&&readOnlyQuestion(latest)) return clarifyRead();
+  if(['appointment','task'].includes(action)&&(editingExisting.test(latest)||history.continuation&&editingExisting.test(history.prior))&&!(action==='task'&&explicitNewTask.test(history.text))) return {action:'clarify',reply:'Welchen vorhandenen Eintrag möchtest du ändern? Ich erstelle dafür keinen neuen Eintrag.'};
   if (action === 'sleep') return sleepIntent(result, now, latest);
   if (sleepEnabled && wakeStatement.test(latest) && !latest.includes('?') && !mentionsDossier(latest) &&
       ['chronicle', 'case_overview', 'appointment', 'task'].includes(action)) {

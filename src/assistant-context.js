@@ -1,3 +1,4 @@
+import { existingChangeSignal, explicitNewRecord } from './assistant-existing-action.js';
 import { appointmentDayQuestion, appointmentQueryFacts, calendarRecordTitle, interpretAppointment, interpretTask } from './calendar-assistant.js';
 import { dossierEntries } from './assistant-dossiers.js';
 import { calendarDayEntries, calendarOccurrenceKey } from './calendar-conflicts.js';
@@ -103,20 +104,90 @@ const groundedTitle = (title,text) => {
   return !words.length || words.some(w=>contains(text,w));
 };
 const clarify = reply => ({result:{action:'clarify',reply},review:false});
+// Model guesses cannot pick a row, replace a note, or perform shopping work
+// merely because an unrelated utterance happened to reach the assistant.
+const ordinal = text => {
+  const m=/\b(?:nr\.?|nummer)\s*(\d{1,2})\b/iu.exec(text);
+  if(m)return Number(m[1]);
+  const word=/\b(?:den|die|das|der)\s+(erste[nmrs]?|zweite[nmrs]?|dritte[nmrs]?|vierte[nmrs]?|fünfte[nmrs]?)\b/iu.exec(text)?.[1];
+  return word ? ['erst','zweit','dritt','viert','fünft'].findIndex(x=>word.toLowerCase().startsWith(x))+1 : 0;
+};
+function guardWorkspace(result,{input,now,priorUser,priorAssistant}) {
+  const cmd={...result,pairs:[...(result.pairs||[])]};
+  const op=cmd.operation;
+  const explicitPosition=ordinal(input);
+  const chosen=explicitPosition>0 && new RegExp('(?:^|\\n)'+explicitPosition+'\\.\\s','u').test(priorAssistant||'');
+  if(cmd.position && chosen && cmd.position!==explicitPosition)return clarify('Welche Nummer meinst du genau? Ich habe nichts geändert.');
+  cmd.position=chosen?explicitPosition:0;
+  if(op==='record_create'&&existingChangeSignal(input))return clarify('Welchen bestehenden Eintrag meinst du? Ich erstelle keinen neuen dafür.');
+  const priorClarification=Boolean(priorUser&&!isReadOnlyQuestion(priorUser)&&/\?\s*$/u.test(priorAssistant||''));
+  const editEvidence=shortReply(input)&&priorClarification?priorUser:input;
+  if(op.startsWith('shopping_')) {
+    const cue={
+      shopping_add:/\b(?:setz\p{L}*|trag\p{L}*|hinzu\p{L}*|füg\p{L}*|brauch\p{L}*|schreib\p{L}*)\b/iu,
+      shopping_check:/\b(?:gekauft|abgehakt|abhak\p{L}*|eingekauft)\b/iu,
+      shopping_uncheck:/\b(?:wieder offen|nicht (?:gekauft|abgehakt)|offen markieren)\b/iu,
+      shopping_remove:/\b(?:streich\p{L}*|entfern\p{L}*|lösch\p{L}*)\b/iu,
+      shopping_create:/\b(?:erstell\p{L}*|anleg\p{L}*|leg\p{L}*|mach\p{L}*)\b/iu
+    }[op];
+    const clarification=priorClarification&&/\b(?:welch\p{L}*|was)\b.*\b(?:artikel|einkaufsliste|liste)\b/iu.test(priorAssistant)&&cue?.test(priorUser);
+    const request=clarification?priorUser:input;
+    const neg=/\b(?:nicht|kein\p{L}*)\s+(?:gekauft|abgehakt|eingekauft)\b/iu.test(input);
+    const list=/\b(?:einkaufs?liste\p{L}*|liste)\b/iu.test(request);
+    const buy=/\b(?:gekauft|eingekauft)\b/iu.test(input);
+    if(!cue?.test(request)||(op==='shopping_check'&&(neg||(!buy&&!list)))||(['shopping_add','shopping_create'].includes(op)&&!list))
+      return clarify('Meinst du eine Änderung an deiner Einkaufsliste? Ich habe nichts geändert.');
+    if(op!=='shopping_create'&&!cmd.pairs.length)return clarify('Welche Artikel meinst du?');
+    if(cmd.pairs.some(p=>!contains(input,p.key)))return clarify('Welche Artikel meinst du genau? Ich habe nichts geändert.');
+    cmd.pairs=cmd.pairs.map(p=>({...p,value:p.value&&contains(input,p.value)?p.value:''}));
+    if(cmd.query&&!contains(request,cmd.query)&&!contains(input,cmd.query))return clarify('Welche Einkaufsliste meinst du genau? Ich habe nichts geändert.');
+  }
+  if(['record_edit','record_archive'].includes(op)) {
+    if(chosen){cmd.query='';cmd.from='';cmd.through='';}
+    else if(!cmd.query||!contains(editEvidence,cmd.query))return clarify('Welchen bestehenden Eintrag meinst du genau? Ich habe nichts geändert.');
+    if(op==='record_archive'&&!/\b(?:archivier\p{L}*|lösch\p{L}*|entfern\p{L}*)\b/iu.test(input))
+      return clarify('Möchtest du diesen Eintrag wirklich archivieren?');
+    if(op==='record_edit'){
+      if(explicitNewRecord(input))return clarify('Möchtest du eine neue Aufgabe erfassen oder einen vorhandenen Eintrag ändern? Ich habe nichts geändert.');
+      if(!existingChangeSignal(input)&&!chosen&&!explicitMutationRequest(input)&&!(shortReply(input)&&priorClarification))return clarify('Was möchtest du am bestehenden Eintrag ändern?');
+      if(/\b(?:dazu|ergänz\p{L}*|hinzu\p{L}*)\b/iu.test(input)&&cmd.pairs.some(p=>p.key==='notes'))
+        return clarify('Nenne das Dossier und die Notiz, die ich anfügen soll. Die vorhandenen Notizen bleiben unverändert.');
+      const facts=appointmentQueryFacts(input,now);
+      const target=/\bauf\s+(.+)$/iu.exec(input);
+      const targetFacts=target?appointmentQueryFacts(target[1],now):facts;
+      const bare=target&&/^([01]?\d|2[0-3])(?::([0-5]\d))?(?:\s*Uhr)?\s*[.!?]?$/iu.exec(target[1]);
+      const times=bare?[String(bare[1]).padStart(2,'0')+':'+(bare[2]||'00')]:targetFacts.times;
+      const accepted=cmd.pairs.filter(p=>{
+        if(p.key==='time')return times.length===1&&p.value===times[0];
+        if(['date','endDate'].includes(p.key))return targetFacts.dates.length===1&&p.value===targetFacts.dates[0];
+        if(p.key==='endTime')return facts.times.length===2&&!target&&p.value===facts.times[1];
+        if(p.key==='status'&&p.value==='Erledigt')return /\b(?:erledigt|bezahlt|eingereicht|abgeschlossen)\b/iu.test(input);
+        if(p.key==='status'&&p.value==='Abgesagt')return /\b(?:absag\p{L}*|stornier\p{L}*|abgesagt)\b/iu.test(input);
+        return Boolean(p.value&&contains(input,p.value));
+      });
+      if(!accepted.length||accepted.length!==cmd.pairs.length)return clarify('Die vorgeschlagene Änderung stimmt nicht eindeutig mit deiner Angabe überein. Nenne bitte den gewünschten neuen Wert.');
+      cmd.pairs=accepted;
+      if(!chosen){if(cmd.from&&!facts.dates.includes(cmd.from))cmd.from='';if(cmd.through&&!facts.dates.includes(cmd.through))cmd.through='';}
+    }
+  }
+  return {result:cmd,review:false};
+}
 // Validate model-generated changes in the browser, even if the model or backend
 // misclassified the question. Only explicit grounded commands can save directly.
 export function guardAssistantResult(result, {input='', now=new Date(), lastDate='', pendingDraft=null, priorUser='', priorAssistant=''} = {}) {
   if (!result || !mutatingAction(result)) return {result,review:false};
   if (uncertainInput(input) && (!explicitMutationRequest(input)||['appointment','task','sleep'].includes(result.action))) return clarify('Diese Angaben sind noch nicht eindeutig. Bitte bestätige Tag und Uhrzeit bzw. die gewünschte Aktion; ich habe nichts geändert.');
   if (isReadOnlyQuestion(input)) return clarify('Meinst du eine Auskunft zu deinen bestehenden Einträgen? Ich habe nichts geändert.');
+  if(result.action==='workspace') return guardWorkspace(result,{input,now,priorUser,priorAssistant});
   if (!['appointment','task'].includes(result.action)) return {result,review:false};
+  if(existingChangeSignal(input)&&!pendingDraft)return clarify('Welchen bestehenden Eintrag meinst du? Ich erstelle keinen neuen dafür.');
   const fields={...result.fields};
   const reply=shortReply(input);
   const priorMayContinue=reply&&priorUser&&!isReadOnlyQuestion(priorUser)&&/\?\s*$/u.test(priorAssistant);
   const priorParsed=priorMayContinue ? interpretAppointment(priorUser,null,now,lastDate).draft : null;
   if (reply && !pendingDraft && !priorMayContinue && !explicitMutationRequest(input))
     return clarify('Welchen bestehenden Termin oder welche Aufgabe möchtest du korrigieren? Ich habe keinen neuen Eintrag erstellt.');
-  if (editingExisting.test(input) && !pendingDraft)
+  if (editingExisting.test(input) && !pendingDraft && !explicitNewRecord(input))
     return clarify('Welchen bestehenden Eintrag möchtest du ändern? Ich erstelle keinen neuen Termin dafür.');
   if (appointmentDayQuestion(input,now)) return clarify(appointmentDayQuestion(input,now));
   const parsedTask=result.action==='task' ? interpretTask(input,now) : null;

@@ -64,6 +64,13 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
   const future = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'})
     .format(new Date(Date.now()+3*86400000));
   const secondFuture=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'}).format(new Date(Date.now()+4*86400000));
+  const existingRows=agendaFixture==='existing-actions' ? [
+    {...doctor,fields:{...doctor.fields,date:future}},
+    {...doctor,id:'30000000-0000-4000-8000-000000000011',fields:{...doctor.fields,date:future,time:'18:00',endTime:'18:30'}},
+    {...baseRecord,id:'30000000-0000-4000-8000-000000000012',section:'Kalender',fields:{title:'Rechnung bezahlen',kind:'Aufgabe',status:'Offen'}},
+    {...baseRecord,id:'30000000-0000-4000-8000-000000000013',section:'Kalender',fields:{title:'Rechnung prüfen',kind:'Aufgabe',status:'Offen'}},
+    {...cases[0],fields:{...cases[0].fields,notes:'Bisherige Notiz'}},
+  ] : [];
   const planOldId='30000000-0000-4000-8000-000000000091';
   let planRows=workplanFixture && agendaFixture!=='workplan-mixed' && agendaFixture!=='workplan-split' && agendaFixture!=='workplan-pdf' ? [
     {...baseRecord,id:planOldId,section:'Kalender',revision:9,fields:{title:'Filiale Demo',kind:'Schicht',status:'Offen',date:future,time:'09:00',endTime:'17:00',location:'Ort Demo',notes:'Bestehende Notiz',...(agendaFixture==='workplan-inactive'?{status:'Abgesagt'}:{}),caseIds:[caseId],personIds:['person-demo'],intakeKey:'old-plan-source'}},
@@ -122,6 +129,11 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
 
       if (url.searchParams.has('fields->>intakeKey')) return json(route,scanWrites.filter(item=>'eq.'+item.fields?.intakeKey===url.searchParams.get('fields->>intakeKey')));
       if (['ai-safety','context-queries'].includes(agendaFixture) && ['POST','PATCH'].includes(req.method())) {assistantWrites.push(req.postDataJSON());return json(route,{message:'Unexpected write'},400);}
+      if(agendaFixture==='existing-actions'){
+        if(['POST','PATCH'].includes(req.method())){assistantWrites.push(req.postDataJSON());return json(route,{message:'Unexpected write'},400);}
+        const all=[row,...existingRows];
+        return json(route,single?all.find(x=>'eq.'+x.id===url.searchParams.get('id')):all);
+      }
       if(workplanFixture){
         if(req.method()==='POST'){
           const incoming=req.postDataJSON();
@@ -231,6 +243,7 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
         case 'mail': return json(route,{rows:[],next:''});
         case 'assistant': {
           AI.push(p.messages);
+          if(agendaFixture==='existing-actions') return json(route,{action:'workspace',operation:'shopping_check',section:'',query:'',position:0,pairs:[{key:'Milch',value:''}]});
           if (agendaFixture==='ai-safety') {
             if (p.messages.at(-1).content.includes('Rechnung')) return json(route,{action:'task',fields:{title:'Rechnung bezahlen',kind:'Aufgabe',date:day}});
             return json(route,{action:'appointment',fields:{title:'Besprechung',date:'2027-01-13',time:'16:00',location:'Erfundener Ort'}});
@@ -294,7 +307,7 @@ test('installed-mode reload renews an expired session and simultaneous shopping 
   });
   await f.page.reload();await f.page.locator('[data-assistant]:visible').first().waitFor();
   assert.equal(f.logins,1);assert.ok(f.refreshes>=1);
-  await f.ask('Setze Milch und Brot auf meine Einkaufsliste.');
+  await f.ask('Setze 2 Liter Milch und Brot auf meine Einkaufsliste.');
   await f.page.getByText('auf der Liste.',{exact:false}).waitFor();
   assert.equal(f.patches,2);assert.deepEqual(f.row.fields.items.map(i=>i.name),['Eier','Milch','Brot']);
   await f.page.locator('dialog [data-close]').first().click();
@@ -1156,4 +1169,44 @@ test('preparation answers do not append unrelated appointment prompts and linked
     }),true);
   }
   assert.deepEqual(f.AI,[]);assert.deepEqual(f.assistantWrites,[]);assert.deepEqual(f.calendarWrites,[]);
+});
+
+test('existing administrative changes prompt for exact local record and review, not duplicate or unrelated writes',async t=>{
+  const f=await fixture(t,false,'existing-actions');
+  await f.ask('Verschiebe meinen Arzttermin am '+f.future+' von 16 auf 17');
+  await f.page.getByText(/Bitte prüfe die Änderung:/).waitFor();
+  await f.page.getByText(/16:00 → .*17:00/).waitFor();
+  assert.equal(f.AI.length,0);assert.deepEqual(f.assistantWrites,[]);
+  await f.page.getByRole('button',{name:'Änderung prüfen'}).click();
+  // Opening the review form is not a write; new start and preserved duration.
+  await f.page.locator('dialog [name=time]').waitFor();
+  assert.equal(await f.page.locator('dialog [name=time]').inputValue(),'17:00');
+  assert.equal(await f.page.locator('dialog [name=endTime]').inputValue(),'17:30');
+  assert.deepEqual(f.assistantWrites,[]);
+  assert.deepEqual(f.errors,[]);
+});
+test('existing task completion and misclassified unrelated shopping stay unsaved in real mobile UI',async t=>{
+  const f=await fixture(t,false,'existing-actions');
+  await f.ask('Die Rechnung habe ich bezahlt');
+  await f.page.getByText(/Rechnung bezahlen.*Offen → Erledigt/).waitFor();
+  assert.equal(f.AI.length,0);assert.deepEqual(f.assistantWrites,[]);
+  await f.page.getByRole('textbox',{name:'Deine Nachricht'}).fill('Das war ein langer Tag.');
+  await f.page.getByRole('button',{name:'Nachricht senden'}).click();
+  await f.page.getByText(/Meinst du eine Änderung an deiner Einkaufsliste/).waitFor();
+  assert.deepEqual(f.assistantWrites,[]);assert.deepEqual(f.errors,[]);
+});
+
+test('ambiguous appointment and existing case note expose a local choice or preserved literal note',async t=>{
+  const f=await fixture(t,false,'existing-actions');
+  await f.ask('Verschiebe meinen Arzttermin am '+f.future+' auf 17 Uhr');
+  await f.page.getByText(/Welchen dieser bestehenden Einträge meinst du/).waitFor();
+  await f.page.getByRole('button',{name:/Prüfen · Arzttermin.*16:00/}).waitFor();
+  await f.page.getByRole('button',{name:/Prüfen · Arzttermin.*18:00/}).waitFor();
+  assert.deepEqual(f.assistantWrites,[]);
+  await f.page.getByRole('textbox',{name:'Deine Nachricht'}).fill('Schreib beim Fall Ausbildung dazu, dass ich Unterlagen morgen sende');
+  await f.page.getByRole('button',{name:'Nachricht senden'}).click();
+  await f.page.getByText(/Notiz ergänzen: dass ich Unterlagen morgen sende/).waitFor();
+  await f.page.getByRole('button',{name:'Änderung prüfen'}).click();
+  assert.equal(await f.page.locator('dialog [name=notes]').inputValue(),'Bisherige Notiz\n\ndass ich Unterlagen morgen sende');
+  assert.deepEqual(f.assistantWrites,[]);assert.equal(f.AI.length,0);assert.deepEqual(f.errors,[]);
 });

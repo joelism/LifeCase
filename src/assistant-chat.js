@@ -1,5 +1,6 @@
 import { agendaOverlap, mailProposalReply, pendingAgenda, proposalQuestion } from './assistant-agenda.js';
 import { makeWorkspace } from './assistant-workspace.js';
+import { localExistingActionRequest } from './assistant-existing-action.js';
 import { guardAssistantResult, isReadOnlyQuestion, localContextRequest, localTaskOverview, localCaseOverview, localAgendaSelection, localPreparationCandidates, uncertainInput, needsAccountFacts } from './assistant-context.js';
 import { buildDecisionInbox } from './decision-inbox-model.js';
 import { appointmentQuestion, careIdentity, suggestAppointment } from './appointment-care.js';
@@ -844,6 +845,14 @@ export function makeAssistant(ctx, currentAccounts) {
         field.value = ''; pendingMessage = ''; add('user', text);
         if (isNo(text)) { pendingReminder = null; add('assistant', 'Entwurf verworfen.'); draw(); return; }
         return run(confirmReminder);
+      }
+      const existingRequest=localExistingActionRequest(text,new Date());
+      if (existingRequest && !isReadOnlyQuestion(text)) {
+        workspace.clear(); field.value='';pendingMessage='';
+        agendaDay='';agendaEntries=[];showOtherMailQuestions=false;
+        pendingReminder=null;pendingCase=null;pendingAppointment=null;proposal=null;draft=null;
+        add('user',text);
+        return run(epoch=>workspace.offerExistingAction(existingRequest,epoch),text);
       }
       // A direct reminder is parsed locally before consulting the model. It
       // acquires no scheduling permission from probabilistic interpretation.

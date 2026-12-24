@@ -6,13 +6,15 @@ import { archive, ensureShoppingList, findRecord, message, records, userError } 
 import { connection, healthRows } from './connections-api.js';
 import { editRecord, errorAt, openDialog } from './editor.js';
 import { evidenceSources, sourceForDossier } from './document-evidence.js';
+import { existingActionCandidates, existingActionPatch, existingActionLabel } from './assistant-existing-action.js';
 import { measures } from './health-data.js';
 import { calendarEntries, dateOf, isActive, nameOf, recordSections, reminderDue, searchRecords, sectionOf, sections, sha256, shiftDate, showDate, today, value } from './model.js';
 import { button, esc, options } from './ui.js';
 
 const providerName = { google:'Gmail', microsoft:'Outlook' };
 const verbs = {shopping_add:'auf der Liste', shopping_check:'abgehakt', shopping_uncheck:'wieder offen', shopping_remove:'entfernt'};
-const summary = row => nameOf(row) + ' · ' + sectionOf(row) + (value(row,'date') ? ' · ' + showDate(value(row,'date')) : '');
+const summary = row => nameOf(row) + ' · ' + sectionOf(row) + (value(row,'date') ? ' · ' + showDate(value(row,'date')) : '') +
+  (sectionOf(row)==='Kalender' && value(row,'time') ? ' · '+value(row,'time')+(value(row,'endTime')?'–'+value(row,'endTime'):'')+' Uhr' : '');
 const link = (label, action) => ({label,action});
 const safe = fn => { try { return fn(); } catch (error) { throw userError(error.message); } };
 
@@ -63,6 +65,39 @@ export function makeWorkspace(ctx, add) {
       // Refresh the displayed record only, never write a record.
       if(!ctx.rows().some(row=>row.id===current.id&&row.revision===current.revision))ctx.addRecord(current);
       ctx.prepareAssistantRecord(current);
+    }));
+  }
+  async function offerExistingAction(request,epoch) {
+    clear();
+    if(request.kind==='clarify'){add('assistant',request.text);return;}
+    const rows=await records();
+    if(ctx.epoch()!==epoch)return;
+    const candidates=existingActionCandidates(rows,request);
+    const choices=[];
+    for(const row of candidates.slice(0,10)) {
+      let patch;
+      try{patch=existingActionPatch(row,request,rows);}
+      catch(error){add('assistant',error.message);return;}
+      if(Object.keys(patch).length)choices.push({row,patch,label:existingActionLabel(row,request,patch)});
+    }
+    if(!candidates.length){
+      add('assistant','Ich finde keinen bestehenden aktiven Eintrag, der genau zu deiner Angabe passt. Ich erstelle keinen neuen dafür. Nenne den Eintrag oder die bisherige Uhrzeit genauer.');return;
+    }
+    if(!choices.length){add('assistant','Diese Änderung ist bereits in den passenden Einträgen enthalten. Ich habe nichts verändert.');return;}
+    add('assistant',(candidates.length===1?'Bitte prüfe die Änderung:':'Welchen dieser bestehenden Einträge meinst du?')+'\n'+choices.map(item=>item.label).join('\n')+
+      (candidates.length>10?'\nWeitere Treffer: nenne die Bezeichnung genauer.':'')+'\nNoch wurde nichts geändert.','','','LifeCase hat bestehende Einträge zur ausdrücklichen Prüfung angezeigt.');
+    controls=choices.map(item=>link(candidates.length===1?'Änderung prüfen':'Prüfen · '+item.label,async()=>{
+      if(ctx.epoch()!==epoch)return;
+      const current=await findRecord(item.row.id);
+      if(ctx.epoch()!==epoch)return;
+      if(!current||!isActive(current)||current.revision!==item.row.revision||JSON.stringify(current.fields)!==JSON.stringify(item.row.fields)){
+        if(current)ctx.addRecord(current);
+        add('assistant','Dieser Eintrag hat sich inzwischen geändert. Bitte nenne deine gewünschte Änderung erneut. Ich habe nichts gespeichert.');return;
+      }
+      const patch=existingActionPatch(current,request,rows);
+      if(!Object.keys(patch).length){add('assistant','Diese Änderung ist bereits enthalten.');return;}
+      ctx.addRecord(current);
+      editRecord(sectionOf(current),current,ctx,patch);
     }));
   }
   async function execute(cmd, request, epoch) {
@@ -150,11 +185,12 @@ export function makeWorkspace(ctx, add) {
         editRecord(section,row,ctx,patch);
       };
       if (cmd.operation === 'record_create') return openEditor(cmd.section);
-      const lookup = !cmd.query && cmd.position && results.record && !cmd.from && !cmd.through;
-      const previous = lookup && results.record[cmd.position-1];
+      const lookup = !cmd.query && cmd.position && !cmd.from && !cmd.through;
+      const previous = lookup && results.record?.[cmd.position-1];
       const selectedRow = previous && rows.find(row=>row.id===previous.id && isActive(row) && (!cmd.section || sectionOf(row)===cmd.section));
       if (lookup && !selectedRow) return show('Dieser Treffer ist nicht mehr verfügbar. Suche den Eintrag erneut.');
       const hits = lookup ? [selectedRow] :
+        ['record_edit','record_archive'].includes(cmd.operation)&&cmd.query ? namedRows(rows.filter(row=>isActive(row)&&(!cmd.section||sectionOf(row)===cmd.section)&&(!cmd.from||value(row,'date')>=cmd.from)&&(!cmd.through||value(row,'date')<=cmd.through)),cmd.query) :
         searchRecords(rows,ctx.files(),cmd.query,{section:cmd.section,from:cmd.from,to:cmd.through});
       if (cmd.operation === 'prepare') {
         if (lookup) return ctx.canPrepare(selectedRow) ? ctx.prepareAssistantRecord(selectedRow) : show('Dieser Eintrag hat keine Terminvorbereitung.');
@@ -381,5 +417,5 @@ export function makeWorkspace(ctx, add) {
       } catch(error) { if (form.isConnected && epoch===ctx.epoch()) { saving=false; form.elements.provider.disabled=false; errorAt(form,error); refresh(); } }
     };
   }
-  return { execute, reset, clear, buttons, choose, offerPreparations };
+  return { execute, reset, clear, buttons, choose, offerPreparations, offerExistingAction };
 }

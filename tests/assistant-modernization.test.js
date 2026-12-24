@@ -115,3 +115,54 @@ test('indirect information requests or uncertainty never become reviewed mutatio
  for(const q of ['Kannst du morgen um 16 Uhr eine Besprechung eintragen?','Morgen 16 Uhr Besprechung','Ich habe morgen um 16 Uhr eine Besprechung']) assert.equal((await app([user(q)],e)).action,'appointment',q);
  const answer=await app([user(questions[0])],intent('answer',{reply:'Bitte prüfe deinen Kalender.'}));assert.equal(answer.action,'answer');
 });
+
+test('polite edits, completion and append requests cannot create a new record or overwrite case notes',async()=>{
+ const create=command('record_create',{section:'Kalender',pairs:[item('title','Termin'),item('date','2026-12-24'),item('time','17:00')]});
+ const request='Kannst du meinen Termin am Donnerstag auf 17 Uhr verschieben?';
+ assert.equal((await app([user(request)],create)).action,'clarify');
+ assert.equal((await app([user(request)],intent('appointment',{title:'Termin',date:'2026-12-24',time:'17:00'}))).action,'clarify');
+ assert.equal((await app([user('Rechnung habe ich bezahlt')],command('record_create',{section:'Kalender',pairs:[item('title','Rechnung'),item('kind','Aufgabe')]}))).action,'clarify');
+ const append='Ergänze im Dossier Arbeit die Notiz: Rückmeldung erhalten.';
+ assert.equal((await app([user(append)],command('record_edit',{section:'Fälle',query:'Arbeit',pairs:[item('notes','Rückmeldung erhalten.')]}))).action,'clarify');
+ assert.equal((await app([user(append)],command('record_create',{section:'Fälle',pairs:[item('title','Arbeit'),item('notes','Rückmeldung erhalten.')]}))).action,'clarify');
+ const fresh=command('record_create',{section:'Kalender',pairs:[item('title','Besprechung'),item('date','2026-12-25'),item('time','16:00')]});
+ assert.equal((await app([user('Kannst du morgen um 16 Uhr eine Besprechung eintragen?')],fresh)).operation,'record_create');
+ const plannedTask=command('record_create',{section:'Kalender',pairs:[item('title','Zahnarzttermin verschieben'),item('kind','Aufgabe')]});
+ assert.equal((await app([user('Notiere die Aufgabe Zahnarzttermin verschieben')],plannedTask)).operation,'record_create');
+ assert.equal((await app([user('Notiere die Aufgabe Zahnarzttermin verschieben')],intent('task',{title:'Zahnarzttermin verschieben',taskKind:'Aufgabe'}))).action,'task');
+ const complete=command('record_edit',{section:'Kalender',query:'Rechnung',pairs:[item('status','Erledigt')]});
+ assert.equal((await app([user('Rechnung habe ich bezahlt')],complete)).operation,'record_edit');
+ assert.equal((await app([user('Rechnung habe ich bezahlt')],command('record_archive',{section:'Kalender',query:'Rechnung'}))).action,'clarify');
+ assert.equal((await app([user('Archiviere den erledigten Eintrag Rechnung')],command('record_archive',{section:'Kalender',query:'Rechnung'}))).operation,'record_archive');
+});
+test('time edit chooses explicit target, not old time; arbitrary model ordinal is rejected',async()=>{
+ const move='Kannst du meinen Termin von 16 Uhr auf 17 Uhr verschieben?';
+ const wrong=command('record_edit',{section:'Kalender',query:'Termin',pairs:[item('time','16:00'),item('endTime','17:00')]});
+ assert.equal((await app([user(move)],{...wrong,position:2})).action,'clarify');
+ const edit=await app([user(move)],wrong);assert.equal(edit.operation,'record_edit');assert.deepEqual(edit.pairs,[item('time','17:00')]);
+ const repeated=await app([user(move)],{...wrong,pairs:[item('time','16:00'),item('time','17:00')]});assert.deepEqual(repeated.pairs,[item('time','17:00')]);
+ const chosen=await app([user('Verschiebe den zweiten Termin von 16 Uhr auf 17 Uhr')],{...wrong,position:2});assert.equal(chosen.operation,'record_edit');assert.equal(chosen.position,2);assert.deepEqual(chosen.pairs,[item('time','17:00')]);
+ assert.equal((await app([user('Verschiebe Termin Nummer 3 von 16 Uhr auf 17 Uhr')],{...wrong,position:2})).action,'clarify');
+ assert.equal((await app([user('Verschiebe den Termin auf 16 Uhr oder auf 17 Uhr')],wrong)).action,'clarify');
+ const dateOnly=await app([user('Verschiebe den Termin auf 10.01.2027')],command('record_edit',{section:'Kalender',query:'Termin',pairs:[item('date','2027-01-10')]}));assert.deepEqual(dateOnly.pairs,[item('date','2027-01-10')]);
+ const direct=command('record_edit',{section:'Kalender',query:'Zahnarzt',pairs:[item('time','17:30')]});
+ assert.equal((await app([user('Verschiebe meinen Zahnarzttermin auf 17:30 Uhr')],direct)).pairs[0].value,'17:30');
+});
+test('shopping action and named items must be grounded, no invented quantities or unrelated completion',async()=>{
+ const bought=command('shopping_check',{pairs:[item('Rechnung')]});
+ assert.equal((await app([user('Rechnung habe ich bezahlt')],bought)).action,'clarify');
+ assert.equal((await app([user('Rechnung habe ich abgehakt')],bought)).action,'clarify');
+ assert.equal((await app([user('Ich bin besorgt wegen Arzt')],command('shopping_check',{pairs:[item('Arzt')]}))).action,'clarify');
+ assert.equal((await app([user('Milch habe ich nicht gekauft')],command('shopping_check',{pairs:[item('Milch')]}))).action,'clarify');
+ assert.equal((await app([user('Milch habe ich nicht gekauft')],command('shopping_uncheck',{pairs:[item('Milch')]}))).operation,'shopping_uncheck');
+ const items=command('shopping_add',{pairs:[item('Milch','2 Liter'),item('Brot')]});
+ const added=await app([user('Setze 2 Liter Milch und Brot auf die Einkaufsliste')],items);assert.equal(added.operation,'shopping_add');assert.deepEqual(added.pairs,items.pairs);
+ const stripped=await app([user('Setze Milch und Brot auf die Einkaufsliste')],items);assert.deepEqual(stripped.pairs,[item('Milch'),item('Brot')]);
+ assert.equal((await app([user('Wir brauchen Milch')],items)).action,'clarify');
+ assert.equal((await app([user('Ich brauche einen Arzt')],command('shopping_add',{pairs:[item('Arzt')]}))).action,'clarify');
+ assert.equal((await app([user('Streiche Milch von der Einkaufsliste')],command('shopping_remove',{pairs:[item('Milch')]}))).operation,'shopping_remove');
+ assert.equal((await app([user('Erstelle eine neue Einkaufsliste Wochenende')],command('shopping_create',{query:'Wochenende'}))).operation,'shopping_create');
+ const clarification=[user('Füge Artikel zur Einkaufsliste hinzu'),{role:'assistant',content:'Welche Artikel kommen auf die Einkaufsliste?'},user('Brot')];
+ assert.equal((await app(clarification,command('shopping_add',{pairs:[item('Brot')]}))).operation,'shopping_add');
+ assert.equal((await app(clarification,command('shopping_add',{pairs:[item('Milch')]}))).action,'clarify');
+});
