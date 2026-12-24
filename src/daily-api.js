@@ -14,8 +14,18 @@ export async function setDailyRules(rules) {
     .select('enabled,automatic').single());
   return result;
 }
-export async function decideSuggestion(id, status) {
-  const result = get(await db.from('lifecase_appointment_suggestions').update({ status }).eq('id', id)
-    .eq('status', 'pending').select('id').maybeSingle());
-  if (!result) throw userError('Der Vorschlag wurde bereits bearbeitet.');
+// The decision and its calendar mutation are one owner-scoped transaction. Do
+// not fall back to two separate requests: another device may have declined it.
+export async function decideSuggestion(id, decision, fields = {}, target = null) {
+  const result = get(await db.rpc('lifecase_decide_appointment', {
+    p_suggestion: id, p_decision: decision, p_target: target?.id ?? null,
+    p_revision: target?.revision ?? null, p_title: decision === 'create' ? fields.title : null,
+    p_date: fields.date ?? null, p_time: fields.time ?? null,
+    p_end_time: fields.endTime ?? null, p_location: fields.location ?? null,
+  }));
+  const expected = decision === 'dismiss' ? 'dismissed' : 'accepted';
+  if (result?.status !== expected || (decision !== 'dismiss' && !result.record?.id)) {
+    throw userError('Die Entscheidung konnte nicht bestätigt werden. Aktualisiere die Vorschläge.');
+  }
+  return result;
 }
