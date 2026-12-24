@@ -1,6 +1,7 @@
 import { detectAppointments } from './appointment-intake.js';
 import { incomingMailPage, messageDetail } from './providers.js';
 import { recordFollowupSignals } from './followup-intake.js';
+import { recordMailActions } from './mail-action-intake.js';
 
 const hour = 3600000;
 const swissDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Zurich', dateStyle: 'short' });
@@ -123,6 +124,7 @@ async function pollProvider(service, loadLink, rule, provider) {
             const received=new Date(mail.date);
             if (received < new Date(window.from) || received >= new Date(window.through)) return;
             await recordFollowupSignals(service,{owner:user,provider,account:link.account,fingerprint,mail});
+            await recordMailActions(service,{owner:user,provider,fingerprint,mail});
             const candidates=detectAppointments({subject:mail.subject,body:mail.text,reference:received});
             const relevant=candidates.filter(c=>c.date>=swissDay.format(new Date()));
             const result=finish(await service.rpc('lifecase_store_mail_intake',{p_owner:user,p_provider:provider,p_fingerprint:fingerprint,p_candidates:relevant}));
@@ -138,4 +140,3 @@ async function pollProvider(service, loadLink, rule, provider) {
   else finish(await table().upsert(summary,{onConflict:'user_id,provider',ignoreDuplicates:true}));
   return summary;
 }
-
