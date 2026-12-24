@@ -51,7 +51,7 @@ export function makeDecisionInbox(ctx) {
         entry.matches.length === 1 ? '<p>Ein bestehender Termin kommt infrage. LifeCase trägt keinen zweiten ein.</p>' : '');
     return card(entry.source + ' · Mailvorschlag', entry.title, details, button('Vorschlag und Quelle prüfen', 'decision-mail', entry.id, 'mail', 'primary'), entry.changed ? 'Terminänderung' : entry.collisions.length ? 'Zeitkonflikt' : entry.matches.length ? 'Abgleichen' : 'Prüfen');
   }
-  function view() {
+  function view({priority='', actionsHtml='', promisesHtml=''} = {}) {
     const { mail, deferred, collisions } = loadModel();
     const mailCards = mail.map(renderMail);
     const scanCards = deferred.map(({id,title,row}) => card('Scan · Dossier oder Angaben prüfen', title,
@@ -62,16 +62,17 @@ export function makeDecisionInbox(ctx) {
       eventAction(first) + eventAction(other)));
     const actions = ctx.mailActionSummary?.() || {};
     const total = mailCards.length + scanCards.length + calendar.length + (actions.open || 0);
+    const priorityPanel = priority === 'actions' ? actionsHtml : priority === 'promises' ? promisesHtml : '';
     const guide = '<div class="lc-review-overview"><p>Prüfe Vorschläge und Zeitkonflikte an einem Ort. Änderungen übernimmst du selbst.</p>' +
       '<div class="lc-review-counts"><span><strong>' + mailCards.length + '</strong> Mailvorschläge</span><span><strong>' +
       scanCards.length + '</strong> Scans</span><span><strong>' + calendar.length + '</strong> Zeitkonflikte</span>' + (actions.available ? '<span><strong>' + (actions.partial ? '≥' : '') +
       (actions.failed && !actions.open ? '–' : actions.open) + '</strong> Handlungsbedarf</span>' : '') + '</div></div>';
     return heading('Entscheidungen', button('Aktualisieren', 'decision-refresh', '', 'refresh')) +
       guide + (incomplete ? '<p class="banner">Mindestens eine Quelle konnte nicht vollständig aktualisiert werden.</p>' : '') +
-      (loading ? '<p class="hint" role="status">Quellen werden aktualisiert …</p>' : '') +
+      (loading ? '<p class="hint" role="status">Quellen werden aktualisiert …</p>' : '') + priorityPanel +
       (total ? group('Mailvorschläge', mailCards, 'review-mail') + group('Zurückgestellte Scans', scanCards, 'review-scans') +
         group('Zeitkonflikte', calendar, 'review-calendar') :
-        (loading || actions.failed || actions.checking ? '' : panel('Keine offenen Entscheidungen', '<p>Neue Mailvorschläge, Handlungsbedarf, zurückgestellte Scans und Überschneidungen erscheinen hier.</p>')));
+        (loading || actions.failed || actions.checking ? '' : panel('Keine offenen Entscheidungen', '<p>Neue Mailvorschläge, Handlungsbedarf, zurückgestellte Scans und Überschneidungen erscheinen hier.</p>'))) + (priority==='actions'?'':actionsHtml) + (priority==='promises'?'':promisesHtml);
   }
   function reviewScan(id) {
     const row = ctx.rows().find(r => r.id === id && isActive(r) && sectionOf(r) === 'Beweismittel' &&

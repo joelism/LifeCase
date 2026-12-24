@@ -75,7 +75,7 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
     evidence:'Bitte reichen Sie das Formular spätestens am 10.01.2027 ein. <img src=x onerror=alert(1)>',
     received_at:'2026-12-24T01:10:00Z',due_on:agendaFixture==='mail-actions-undated'?null:'2027-01-10',status:'open'};
   const fixtureFollowup={id:'91000000-0000-4000-8000-000000000001',provider:'microsoft',document_label:'Bestätigung DEMO',
-    sender_label:'Test Kontakt',subject:'Zusage',evidence:'Wir senden Ihnen die Bestätigung bis 10.01.2027.',due_on:'2027-01-10',
+    sender_label:'Test Kontakt',subject:'Zusage',evidence:'Wir senden Ihnen die Bestätigung bis 10.01.2027.',due_on:agendaFixture==='mail-actions-due'?day:'2027-01-10',
     received_at:'2026-12-24T01:10:00Z',status:'open'};
   const suggested={id:'40000000-0000-4000-8000-000000000001',provider:'microsoft',intake_key:'fixture',
     details:{title:'Unbestätigtes Gespräch',date:day,time:agendaFixture==='typo'?'18:00':'15:00',endTime:'',reason:'Startzeit bitte prüfen',evidence:'Beispielbeleg: Für das Gespräch wäre 15 Uhr möglich.'}};
@@ -663,9 +663,17 @@ test('new 17:00 doctor email versus existing 16:00 shows both times with source,
   assert.deepEqual(f.calendarWrites,[]);
   const select=dialog.locator('select[name=targetId]');
   assert.equal(await select.inputValue(),'');
-  await dialog.getByRole('button',{name:'Ausgewählte Entscheidung bestätigen'}).click();
+  const confirm = dialog.getByRole('button',{name:'Ausgewählte Entscheidung bestätigen'});
+  assert.equal(await confirm.isDisabled(),true);
+  const selectorVisible = await select.evaluate(el=>{
+    const box=el.getBoundingClientRect(), foot=el.closest('dialog').querySelector('.dialog-foot').getBoundingClientRect();
+    return box.bottom<=foot.top && document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)===el;
+  });
+  assert.equal(selectorVisible,true);
+  await select.focus(); await select.press('Enter');
   assert.deepEqual(f.decisionWrites,[]);
   await select.selectOption(f.doctor.id);
+  assert.equal(await confirm.isDisabled(),false);
   await dialog.getByRole('button',{name:'Ausgewählte Entscheidung bestätigen'}).click();
   await f.page.getByText(/Bestehender Termin abgeglichen/).waitFor();
   assert.equal(f.decisionWrites.length,1);
@@ -1114,4 +1122,38 @@ test('an exact cancelled old-source plan slot remains unchanged after review',as
   await f.page.getByRole('button',{name:'In LifeCase speichern'}).click();
   await f.page.getByText(/1 nicht offener Eintrag unverändert/).waitFor();
   assert.deepEqual(f.scanWrites,[]);assert.deepEqual(f.planPatches,[]);
+});
+
+test('home shortcuts lead to the selected action or due promise lane without writes',async t=>{
+  const f=await fixture(t,false,'mail-actions-due');
+  const p=f.page;
+  const mail=p.getByRole('button',{name:'1 E-Mail-Aufgabe prüfen'});
+  await mail.waitFor();
+  await p.getByRole('button',{name:'1 fällige Zusage prüfen'}).waitFor();
+  await mail.click();
+  await p.locator('.mail-action-card').waitFor();
+  assert.ok(await p.locator('.mail-action-card').evaluate(e=>e.getBoundingClientRect().top < document.querySelector('.decision-card').getBoundingClientRect().top));
+  await p.getByRole('navigation',{name:'Mobile Navigation'}).getByRole('button',{name:'Home',exact:true}).click();
+  await p.getByRole('button',{name:'1 fällige Zusage prüfen'}).click();
+  await p.locator('.followup-card').waitFor();
+  assert.ok(await p.locator('.followup-card').evaluate(e=>e.getBoundingClientRect().top < document.querySelector('.decision-card').getBoundingClientRect().top));
+  assert.deepEqual(f.mailActionWrites,[]);assert.deepEqual(f.calendarWrites,[]);assert.deepEqual(f.writes,[]);
+});
+test('preparation answers do not append unrelated appointment prompts and linked context precedes manual writing',async t=>{
+  const f=await fixture(t,false,'context-queries','confirmed');const p=f.page;
+  await f.ask('Was muss ich für Dossier Ausbildung vorbereiten?');
+  await p.getByText(/Mögliche Terminvorbereitung/).first().waitFor();
+  assert.equal(await p.getByText('Ein Mailtermin braucht deine Prüfung:').count(),0);
+  await p.getByRole('button',{name:/Vorbereiten · .*Standortgespräch/}).click();
+  const d=p.locator('dialog');
+  await d.getByRole('heading',{name:'Vorbereitung',exact:true}).waitFor();
+  const doc=d.getByRole('button',{name:'Verknüpfte Unterlage DEMO'});
+  const task=d.getByRole('button',{name:'Aufgabe ohne Datum DEMO'});
+  for(const link of [doc,task]){
+    assert.equal(await link.evaluate(el=>{
+      const r=el.getBoundingClientRect(), foot=el.closest('dialog').querySelector('.dialog-foot').getBoundingClientRect();
+      return r.bottom<=foot.top && r.top<el.closest('dialog').querySelector('textarea[name=notes]').getBoundingClientRect().top;
+    }),true);
+  }
+  assert.deepEqual(f.AI,[]);assert.deepEqual(f.assistantWrites,[]);assert.deepEqual(f.calendarWrites,[]);
 });

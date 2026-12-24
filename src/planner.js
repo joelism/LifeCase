@@ -292,15 +292,16 @@ export function makePlanner(ctx) {
     };
     const body = '<div class="prep-subtitle"><strong>' + esc(source.title) + '</strong><p>' + esc([showDate(source.date), source.time,
       source.source && providers[source.source]?.calendar].filter(Boolean).join(' · ')) + '</p></div><div class="form-grid">' +
-      '<label class="input-wrap wide">Fragen und Stichpunkte<textarea name="notes" rows="4" maxlength="12000" placeholder="Was möchtest du besprechen?">' +
-      esc(prior?.fields?.notes || '') + '</textarea></label><fieldset class="links-control wide"><legend>Mitnehmen oder vorher erledigen</legend>' +
-      positions + '</fieldset><label class="input-wrap">Dossier<select name="caseId">' +
+      '<label class="input-wrap">Dossier<select name="caseId">' +
       options([...(linkedCases.caseIds.length>1?[['__choose__','Bitte Dossier auswählen']]:[]),['', 'Kein Dossier'], ...caseOptions.map(row => [row.id, nameOf(row)])], linkedCases.caseIds.length>1?'__choose__':linkedCases.caseIds[0] || '') +
       '</select></label><label class="input-wrap">Status<select name="status">' +
       options(['Offen','Bereit'], prior?.fields?.status || 'Offen') +
-      '</select></label><section class="wide"><h3 class="subheading">Letzter Stand im Dossier</h3><div id="prep-context">' +
-      snapshot(activeSource) + '</div></section><section class="wide"><h3 class="subheading">Passende Unterlagen</h3><div id="prep-documents">' + documents() +
-      '</div></section><p class="form-error wide" role="alert" hidden></p></div>';
+      '</select></label><section class="wide"><h3 class="subheading">Passende Unterlagen</h3><div id="prep-documents">' + documents() +
+      '</div></section><section class="wide"><h3 class="subheading">Letzter Stand im Dossier</h3><div id="prep-context">' +
+      snapshot(activeSource) + '</div></section>' +
+      '<label class="input-wrap wide">Fragen und Stichpunkte<textarea name="notes" rows="4" maxlength="12000" placeholder="Was möchtest du besprechen?">' +
+      esc(prior?.fields?.notes || '') + '</textarea></label><fieldset class="links-control wide"><legend>Mitnehmen oder vorher erledigen</legend>' +
+      positions + '</fieldset><p class="form-error wide" role="alert" hidden></p></div>';
     const footer = recordLink + (source.date && source.date <= today() ? button('Gespräch nachbereiten','prep-review','','message') : '') +
       (prior && isActive(prior) ? button('Archivieren', 'prep-archive', prior.id, 'archive') : '') + button('Schliessen', 'close') +
       '<button type="submit" class="button primary">' + icon('check', 18) + 'Vorbereitung speichern</button>';

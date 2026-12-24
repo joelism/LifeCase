@@ -241,7 +241,7 @@ function mainView(sleep) {
     const snapshot = !state.loading && lastSync > 0 ?
       briefingSnapshot(state.rows, connected.state.events, daily.state.suggestions.length) : null;
     return dashboard(state.rows, state.loading, connected.state, {
-      name: profileName(state.session?.user), suggestions: daily.state.suggestions.length, mailActions:mailActions.summary(),
+      name: profileName(state.session?.user), suggestions: daily.state.suggestions.length, mailActions:mailActions.summary(), commitments:followups.summary(),
       tomorrow: homeTomorrowInsight(state.rows, { calendarIncomplete: partial }),
       sleep: sleep ? renderSleepPlan(sleep, connected.state.recentSleep, { compact: true }) : '',
       // Pending proposals have their own row on Home, so the brief does not repeat them.
@@ -265,7 +265,7 @@ function mainView(sleep) {
   if (state.view === 'Scannen') return scanPage(state.rows);
   if (state.view === 'Google Drive') return drive.view();
   if (state.view === 'Erinnerungen') return reminderPage();
-  if (state.view === 'Entscheidungen') return decisions.view() + mailActions.view() + followups.view();
+  if (state.view === 'Entscheidungen') return decisions.view({priority:state.sectionFilter, actionsHtml:mailActions.view(), promisesHtml:followups.view()});
   if (state.view === 'Terminprüfung') return mailReview(daily.state, connected.state.accounts);
   if (state.view === 'Posteingang') return mailboxView(connected.state);
   if (state.view === 'Verbindungen') return connectionsView(connected.state);

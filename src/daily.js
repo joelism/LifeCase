@@ -661,18 +661,26 @@ export function makeDaily(ctx, getAccounts) {
       '</p></div></div><strong>Möglicherweise derselbe Termin</strong><ul>' + eventRows + '</ul>' : '') +
       (collisions.length ? '<strong>Mögliche Überschneidung</strong><ul>' +
         collisions.map(event => '<li>' + esc(describeDecisionEvent(event)) + '</li>').join('') + '</ul>' : '');
-    const editor = canSubmit ? '<div class="form-grid">' + choose + input('title', local.length ? 'Titel (nur neuer Eintrag)' : 'Titel', data.title, 'maxlength="250" required') +
+    const editor = canSubmit ? '<div class="form-grid">' + input('title', local.length ? 'Titel (nur neuer Eintrag)' : 'Titel', data.title, 'maxlength="250" required') +
       input('date', 'Datum', data.date, 'required', 'date') + input('time', 'Um', time, '', 'time') +
       input('endTime', 'Bis', endTime, '', 'time') + input('location', 'Ort', data.location, 'maxlength="250"') + '</div>' :
       '<p class="hint">' + (sources.incomplete ? 'Mindestens ein verbundener Kalender konnte nicht abgeglichen werden. Aktualisiere die Vorschläge und versuche es erneut.' : noWrite ? 'Absage oder Änderung ist nicht eindeutig bestätigt. LifeCase ändert oder löscht keinen Termin. Prüfe die E-Mail und den Kalender.' :
       'LifeCase erstellt keinen Ersatztermin. Prüfe den bestehenden Eintrag direkt in seinem Kalender.') + '</p>';
     const form = openDialog('Terminvorschlag prüfen', (decision.changed ? '<p class="banner">Mögliche Terminänderung. Bis zu deiner Bestätigung bleibt der bisherige Termin unverändert.</p>' : '') +
-      (data.reason ? '<p class="hint">' + esc(data.reason) + '</p>' : '') +
+      (data.reason && !decision.changed ? '<p class="hint">' + esc(data.reason) + '</p>' : '') +
       '<p class="hint">Quelle: ' + esc(decision.source) + (/zeitzone/i.test(data.reason || '') ? ' · Zeitzone nicht eindeutig, bitte die Schweizer Ortszeit prüfen' : ' · Zeitangaben in Schweizer Ortszeit') + '</p><p class="mail-content">' + esc(data.evidence) + '</p>' +
-      comparison + editor + failureBox,
+      (choose && canSubmit ? '<div class="form-grid">' + choose + '</div>' : '') + comparison + editor + failureBox,
       button('Vorschlag verwerfen', 'suggestion-dismiss', item.id, 'close') +
       (canSubmit ? submit(local.length ? 'Ausgewählte Entscheidung bestätigen' : 'Im Kalender speichern') :
         button('Tag im Kalender öffnen', 'decision-day', data.date, 'calendar')), true).querySelector('form');
+    if (canSubmit && local.length) {
+      const select = form.elements.targetId, confirm = form.querySelector('[type=submit]');
+      const syncChoice = () => { confirm.disabled = !select.value; };
+      syncChoice();
+      select.addEventListener('change', syncChoice);
+      select.addEventListener('invalid', () => { select.scrollIntoView({block:'center'}); select.focus({preventScroll:true}); });
+      select.scrollIntoView({block:'nearest'});
+    }
     if (canSubmit) onSubmit(form, async fields => {
       const { targetId = '', ...record } = Object.fromEntries(fields);
       if (!record.title.trim() || !hasRealDate(record.date) || (record.time && !clock.test(record.time)) ||
