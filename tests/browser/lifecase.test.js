@@ -33,6 +33,11 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
     fields:{ title:'Schicht Testfiliale', date:day, time:'10:30', endTime:'17:00', kind:'Schicht', status:'Offen' }};
   let doctor={...baseRecord,id:'30000000-0000-4000-8000-000000000010',section:'Kalender',revision:4,
     fields:{title:'Arzttermin',kind:'Termin',status:'Offen',date:day,time:'16:00',endTime:'16:30',location:'Praxis Nord',caseIds:['case-test'],personIds:['person-test'],notes:'Eigene Notiz'}};
+  const shiftConflicts=agendaFixture==='shift-conflicts' ? [
+    {...shift,fields:{...shift.fields,title:'Schicht Vormittag',endTime:'12:00'}},
+    {...shift,id:'30000000-0000-4000-8000-000000000010',fields:{...shift.fields,title:'Schicht Nachmittag',time:'13:00'}},
+    {...shift,id:'30000000-0000-4000-8000-000000000011',fields:{...shift.fields,title:'Gleichzeitiger Termin',kind:'Termin',time:'15:00',endTime:'15:30'}},
+  ] : [];
   const tomorrowRows=homeFixture ? [
     {...shift,id:'30000000-0000-4000-8000-000000000002',fields:{...shift.fields,title:'Filiale Morgen',date:'2026-12-03',time:'10:30',endTime:'18:00'}},
     {...shift,id:'30000000-0000-4000-8000-000000000003',fields:{...shift.fields,title:'Über Arbeit sprechen',date:'2026-12-03',time:'15:00',endTime:'15:30',kind:'Termin'}},
@@ -92,7 +97,7 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
         assert.equal(url.searchParams.get('revision'),'eq.2');
         row={...row,...req.postDataJSON(),revision:3};return json(route,[row]);
       }
-      return json(route,single?row:agendaFixture==='scan'?[row,...cases,...scanWrites]:agendaFixture?[row,shift,...(conflict?[doctor]:[]),...tomorrowRows]:[row,...tomorrowRows]);
+      return json(route,single?row:agendaFixture==='scan'?[row,...cases,...scanWrites]:agendaFixture==='shift-conflicts'?[row,...shiftConflicts]:agendaFixture?[row,shift,...(conflict?[doctor]:[]),...tomorrowRows]:[row,...tomorrowRows]);
     }
     if (url.pathname.endsWith('/lifecase_appointment_suggestions') && agendaFixture) return json(route,!proposalPending?[]:agendaFixture==='multiple'?[suggested,{...suggested,id:'40000000-0000-4000-8000-000000000002',details:{...suggested.details,title:'Zweiter Vorschlag',time:'16:00'}}]:[suggested]);
     if (url.pathname.endsWith('/rpc/lifecase_decide_appointment') && conflict) {
@@ -116,6 +121,10 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
         case 'calendar': { calendarRequests.push(p);
           if (agendaFixture==='conflict-partial') return json(route,{problem:'Kalender nicht erreichbar'},503);
           if (agendaFixture==='conflict-future' && p.from<=farFuture && p.through>=farFuture) return json(route,{events:[{id:'future-doctor',provider:'microsoft',date:farFuture,endDate:farFuture,time:'16:00',endTime:'16:30',title:'Arzttermin'}]});
+          if (agendaFixture==='shift-conflicts') return json(route,{events:[
+            {id:'free',provider:'microsoft',date:day,endDate:day,time:'11:00',endTime:'11:30',timeEndDate:day,busy:false,title:'Unverbindliche Notiz'},
+            {id:'pause',provider:'microsoft',date:day,endDate:day,time:'12:00',endTime:'13:00',timeEndDate:day,title:'Mittagspause',lifeCasePause:true,busy:true},
+          ]});
           return json(route,{events:agendaFixture?[{id:'outlook-appointment',provider:'microsoft',date:day,endDate:day,time:'09:00',endTime:'09:30',title:'Bestätigter Termin'},
           ...(homeFixture?[{id:'outlook-holiday',provider:'microsoft',date:day,endDate:day,time:'',endTime:'',allDay:true,title:'Feiertag'}]:[])]:[]}); }
         case 'assistant-status': return json(route,{available:true});
@@ -605,4 +614,55 @@ test('reviewing a mail beyond the home calendar cache fetches the proposal week 
   assert.ok(f.calendarRequests.some(request=>request.from<=f.farFuture && request.through>=f.farFuture));
   assert.equal(await dialog.locator('[type=submit]').count(),0);
   assert.deepEqual(f.decisionWrites,[]);
+});
+
+test('an explicit document deadline offers a meaningful editable title and does not save on recognition',async t=>{
+  const f=await fixture(t,false,'scan');
+  await documentScan(f,'Bitte reichen Sie das Formular spätestens am '+f.future+' ein.');
+  await f.page.getByLabel('Fristdatum').waitFor();
+  assert.equal(await f.page.locator('#scan-rows input[name=title]').inputValue(),'Das Formular einreichen');
+  assert.equal(await f.page.getByLabel('Fristdatum').inputValue(),f.future);
+  assert.deepEqual(f.scanWrites,[]);
+  assert.deepEqual(f.errors,[]);
+});
+
+test('EML import offers a dated, source-linked task draft, never saves that task without review',async t=>{
+  const f=await fixture(t,false,'scan');
+  await f.page.getByRole('button',{name:'Mehr',exact:true}).click();
+  await f.page.locator('[data-view="Posteingang"]:visible').first().click();
+  await f.page.getByRole('button',{name:'.eml importieren'}).click();
+  const body='Bitte reichen Sie das Formular spätestens am '+f.future+' ein.';
+  const eml='From: Example <sender@example.org>\r\nTo: Demo <demo@example.org>\r\nSubject: Testdossier\r\nDate: Wed, 23 Dec 2026 12:00:00 +0100\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n'+body+'\r\n';
+  await f.page.locator('[name=mailFile]').setInputFiles({name:'fixture.eml',mimeType:'message/rfc822',buffer:Buffer.from(eml)});
+  await f.page.getByRole('button',{name:'Nachricht öffnen'}).click();
+  await f.page.locator('select[name=caseId]').selectOption(f.caseId);
+  await f.page.locator('[name=original]').uncheck();
+  await f.page.locator('[name=task]').check();
+  await f.page.getByRole('button',{name:'Im Dossier speichern'}).click();
+  await f.page.locator('dialog form [name=kind]').waitFor();
+  assert.equal(await f.page.locator('dialog form [name=title]').inputValue(),'Das Formular einreichen');
+  assert.equal(await f.page.locator('dialog form [name=date]').inputValue(),f.future);
+  assert.match(await f.page.locator('dialog form [name=notes]').inputValue(),/Bitte reichen Sie das Formular/);
+  assert.equal(f.scanWrites.length,1);
+  assert.equal(f.scanWrites[0].section,'Beweismittel');
+  assert.deepEqual(f.scanWrites[0].fields.caseIds,[f.caseId]);
+  assert.deepEqual(f.calendarWrites,[]);
+  assert.deepEqual(f.errors,[]);
+});
+
+test('mobile weekly calendar separates shifts and real lunch, keeps free notes visible and warns only about true conflicts', async t => {
+  const f=await fixture(t,false,'shift-conflicts');
+  const nav=f.page.getByRole('navigation',{name:'Mobile Navigation'});
+  await nav.locator('[data-view="Meine Woche"]').click();
+  const rows=f.page.locator('.planner-entry');
+  const entry=name=>rows.filter({hasText:name});
+  await entry('Schicht Vormittag').waitFor();
+  await entry('Mittagspause').waitFor();
+  assert.doesNotMatch(await entry('Schicht Vormittag').innerText(),/Knapp|Überschneidung/);
+  assert.doesNotMatch(await entry('Mittagspause').innerText(),/Knapp|Überschneidung/);
+  assert.doesNotMatch(await entry('Unverbindliche Notiz').innerText(),/Knapp|Überschneidung/);
+  assert.match(await entry('Schicht Nachmittag').innerText(),/Überschneidung/);
+  assert.match(await entry('Gleichzeitiger Termin').innerText(),/Überschneidung/);
+  assert.equal(await entry('Mittagspause').getAttribute('data-week-lane'),'work');
+  assert.deepEqual(f.calendarWrites,[]); assert.deepEqual(f.errors,[]);
 });
