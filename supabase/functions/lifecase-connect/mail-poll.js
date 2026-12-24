@@ -42,18 +42,8 @@ export function appointmentReviewReason(candidate, entries) {
   return '';
 }
 
-async function safeguardAutomaticAppointments(service,owner,candidates) {
-  const days=[...new Set(candidates.filter(item=>item.automatic).flatMap(item=>[item.date,
-    new Date(Date.parse(item.date+'T12:00:00Z')-24*hour).toISOString().slice(0,10)]))];
-  if (!days.length) return candidates;
-  const lookup=await service.from('lifecase_records').select('title:fields->>title,day:fields->>date,kind:fields->>kind,state:fields->>status,start:fields->>time,end:fields->>endTime,endDay:fields->>endDate')
-    .eq('user_id',owner).eq('section','Kalender').is('archived_at',null).in('fields->>date',days).limit(300);
-  return candidates.map(item=>{
-    if (!item.automatic) return item;
-    const reason=lookup.error || !lookup.data || lookup.data.length===300 ? 'Kalender konnte nicht vollständig geprüft werden' : appointmentReviewReason(item,lookup.data);
-    return reason ? {...item,automatic:false,reviewReason:reason} : item;
-  });
-}
+// Live intake RPC now checks conflicts and writes suggestions in the same transaction.
+// Avoid a second calendar read here; exported pure matcher remains available to tests.
 
 export async function pollRules(service, loadLink, owner = '') {
   const base = service.from('lifecase_mail_rules').select('user_id,enabled_at').eq('enabled', true).order('user_id');
@@ -134,7 +124,7 @@ async function pollProvider(service, loadLink, rule, provider) {
             if (received < new Date(window.from) || received >= new Date(window.through)) return;
             await recordFollowupSignals(service,{owner:user,provider,account:link.account,fingerprint,mail});
             const candidates=detectAppointments({subject:mail.subject,body:mail.text,reference:received});
-            const relevant=await safeguardAutomaticAppointments(service,user,candidates.filter(c=>c.date>=swissDay.format(new Date())));
+            const relevant=candidates.filter(c=>c.date>=swissDay.format(new Date()));
             const result=finish(await service.rpc('lifecase_store_mail_intake',{p_owner:user,p_provider:provider,p_fingerprint:fingerprint,p_candidates:relevant}));
             summary.checked++; summary.saved+=result.saved; summary.suggested+=result.suggested;
           }));
@@ -148,3 +138,4 @@ async function pollProvider(service, loadLink, rule, provider) {
   else finish(await table().upsert(summary,{onConflict:'user_id,provider',ignoreDuplicates:true}));
   return summary;
 }
+
