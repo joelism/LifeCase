@@ -2,6 +2,7 @@ import { makeProviderGrant } from './provider-grant.js';
 import { message, saveImportedMail, storeImportedOriginal, userError } from './backend.js';
 import { clearHealthRows, connection, healthRows, writeHealthRows } from './connections-api.js';
 import { expandEvents, providers } from './connected-model.js';
+import { selectedAccount, providerCacheIdentity, providerRefreshNeeded } from './provider-cache.js';
 import { calendarAccountIdentity, calendarRefreshMs, calendarRefreshNeeded, dashboardCalendarEvent } from './calendar-refresh.js';
 import { mailDetail } from './connected-views.js';
 import { mailTaskDraft } from './deadline-drafts.js';
@@ -11,7 +12,7 @@ import { icon } from './icons.js';
 import { isActive, nameOf, sectionOf, shiftDate, showDate, today } from './model.js';
 import { button, empty, esc, options } from './ui.js';
 
-const initialMail = (provider = 'microsoft', query = '') => ({ provider, query, rows: [], next: '', loading: false, loaded: false, error: '' });
+const initialMail = (provider = 'microsoft', query = '') => ({ provider, query, rows: [], next: '', loading: false, loaded: false, error: '', checkedAt:0,attemptedAt:0 });
 const initial = () => ({
   accounts: null, statusLoading: false, callback: '', error: '', mail: initialMail(),
   events: [], eventsKey: '', eventsLoaded: false, calendarLoading: false, calendarErrors: [],
@@ -64,6 +65,11 @@ export function makeConnections(ctx) {
       // A different provider/account must never inherit the former account's cached events.
       invalidateCalendar();
     }
+    if (state.accounts && providerCacheIdentity(state.accounts,state.mail.provider)!==providerCacheIdentity(accounts,state.mail.provider)) {
+      // Discard even same-provider content and cursors when the account changes.
+      ++mailSerial;
+      state.mail=initialMail(state.mail.provider);
+    }
     state.accounts = accounts;
   }
   async function status(force = false) {
@@ -96,26 +102,30 @@ export function makeConnections(ctx) {
       state.mail = initialMail(provider);
     }
   }
-  function ensureMail() {
+  function ensureMail(foreground=false) {
     if (!state.accounts?.[state.mail.provider]?.connected) {
       const target = Object.keys(providers).find(key => state.accounts?.[key]?.connected);
       if (target) selectMail(target);
     }
-    if (state.accounts?.[state.mail.provider]?.connected && !state.mail.loaded && !state.mail.loading) loadMail();
+    if (state.accounts?.[state.mail.provider]?.connected && providerRefreshNeeded({...state.mail,foreground})) loadMail(state.mail.query,false,true);
   }
-  async function loadMail(query = state.mail.query, append = false) {
+  async function loadMail(query = state.mail.query, append = false, preserve=false) {
     const serial = ++mailSerial;
     const { provider, next } = state.mail;
-    if (!append) state.mail = initialMail(provider, query);
+    const identity=providerCacheIdentity(state.accounts,provider), account=selectedAccount(state.accounts,provider);
+    if (!append && !preserve) state.mail = initialMail(provider, query);
+    state.mail.attemptedAt=Date.now();
     state.mail.loading = true;
     state.mail.error = '';
     update(['Posteingang']);
     try {
-      const result = await connection('mail', { provider, query, cursor: append ? next : '' });
-      if (serial !== mailSerial) return;
+      const result = await connection('mail', { provider, query, cursor: append ? next : '',...(account?{account}:{}) });
+      if (serial !== mailSerial || providerCacheIdentity(state.accounts,provider)!==identity) return;
+      if (!append) state.mail.rows=[];
       const old = new Set(state.mail.rows.map(row => row.id));
       state.mail.rows.push(...result.rows.filter(row => !old.has(row.id)));
       state.mail.next = result.next;
+      state.mail.checkedAt=Date.now();
     } catch (error) {
       if (serial === mailSerial) state.mail.error = message(error);
     } finally {
@@ -247,6 +257,12 @@ export function makeConnections(ctx) {
     if (view === 'Posteingang') ensureMail();
     if (['Übersicht','Tagesbrief','Kalender','Meine Woche'].includes(view)) agenda();
   }
+  function refreshVisibleSources(foreground=false) {
+    if (['Posteingang','Google Drive'].includes(ctx.view())) {
+      status();
+      if (ctx.view()==='Posteingang') ensureMail(foreground);
+    }
+  }
   function consumeReturn() {
     const url = new URL(location.href);
     const result = url.searchParams.get('lcConnection');
@@ -260,18 +276,20 @@ export function makeConnections(ctx) {
   async function openMail(id) {
     const epoch = ctx.epoch();
     const provider = state.mail.provider;
+    const identity=providerCacheIdentity(state.accounts,provider), account=selectedAccount(state.accounts,provider);
+    const current=()=>epoch===ctx.epoch() && providerCacheIdentity(state.accounts,provider)===identity && !!identity;
     const loading = empty('mail', 'Nachricht wird geladen …');
     const modal = openDialog('Nachricht', loading);
     const marker = modal.querySelector('.dialog-body');
     try {
-      const mail = await connection('detail', { provider, id });
-      if (epoch !== ctx.epoch() || !modal.open || !marker.isConnected) return;
-      showMailImport(mail, item => connection('file', { provider, id, attachment: item.id }, true));
+      const mail = await connection('detail', { provider, id,...(account?{account}:{}) });
+      if (!current() || !modal.open || !marker.isConnected) return;
+      showMailImport(mail, item => {if(!current()) throw userError('Das Postfach wurde gewechselt. Öffne die E-Mail erneut.'); return connection('file', { provider, id, attachment: item.id,...(account?{account}:{}) }, true);}, current);
     } catch (error) {
       if (epoch === ctx.epoch() && modal.open && marker.isConnected) openDialog('Nachricht', '<p class="form-error" role="alert">' + esc(message(error)) + '</p>', button('Schliessen', 'close'));
     }
   }
-  function showMailImport(mail, getFile) {
+  function showMailImport(mail, getFile, current=()=>true) {
     const provider = providers[mail.provider]?.title || 'EML-Import';
     const modal = openDialog(mail.subject, mailDetail(mail, ctx.rows()),
       button('Schliessen', 'close') + submit('Im Dossier speichern', 'download'), true);
@@ -281,6 +299,7 @@ export function makeConnections(ctx) {
       event.preventDefault();
       const details = new FormData(form);
       request(form, async () => {
+        if (epoch!==ctx.epoch() || !current()) throw userError('Das Postfach wurde gewechselt. Öffne die E-Mail erneut.');
         const caseId = String(details.get('caseId') || '');
         const dossier = ctx.rows().find(row => row.id === caseId && sectionOf(row) === 'Fälle' && isActive(row));
         if (!dossier) throw userError('Wähle ein aktives Dossier.');
@@ -515,5 +534,5 @@ export function makeConnections(ctx) {
   }
   function search(form) { loadMail(String(new FormData(form).get('query') || '').trim()); }
   function range(element) { state.healthRange = element.value; update(); }
-  return { state, reset, status, agenda, refreshVisibleAgenda, authorize, showMailImport, loadRecentSleep, activate, consumeReturn, click: handleClick, search, range };
+  return { state, reset, status, agenda, refreshVisibleAgenda, refreshVisibleSources, authorize, showMailImport, loadRecentSleep, activate, consumeReturn, click: handleClick, search, range };
 }
