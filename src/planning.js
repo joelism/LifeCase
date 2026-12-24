@@ -1,5 +1,6 @@
 import { calendarRecordTitle } from './calendar-assistant.js';
 import { displayedAgenda } from './connected-model.js';
+import { calendarContinuation, calendarDayEntries, calendarOccurrenceKey } from './calendar-conflicts.js';
 import { groupWorkdays } from './workday.js';
 import { isActive, linksOf, nameOf, sectionOf, shiftDate, today, value } from './model.js';
 
@@ -14,16 +15,17 @@ export function weekPlan(rows, events, start = today(), current = today()) {
   const end = shiftDate(start, 6);
   const active = rows.filter(isActive);
   const agenda = displayedAgenda(active, events).filter(item => item.state === 'Offen');
-  const within = groupWorkdays(agenda.filter(item => item.date >= start && item.date <= end));
+  const within = groupWorkdays(agenda.filter(item => item.date <= end && (item.date >= start || calendarContinuation(item, start))));
   const days = Array.from({ length: 7 }, (_, index) => {
     const date = shiftDate(start, index);
-    return { date, entries: within.filter(item => item.date === date) };
+    return { date, entries: calendarDayEntries(within, date) };
   });
   const late = agenda.filter(item => planningKinds.includes(item.kind) && item.date < current);
   const inbox = active.filter(row => isOpenTask(row) && !value(row, 'date'));
-  return { start, end, days, late, inbox, taskCount: within.filter(item => planningKinds.includes(item.kind)).length,
-    shiftCount: within.filter(item => item.kind === 'Schicht').length,
-    appointments: within.filter(item => preparationKinds.has(item.kind) && item.kind !== 'Schicht').length };
+  const counted = [...new Map(within.map((item,index) => [calendarOccurrenceKey(item) || (item.row?.id ? 'local|' + item.row.id + '|' + item.kind : 'entry|' + index), item])).values()];
+  return { start, end, days, late, inbox, taskCount: counted.filter(item => planningKinds.includes(item.kind)).length,
+    shiftCount: counted.filter(item => item.kind === 'Schicht').length,
+    appointments: counted.filter(item => preparationKinds.has(item.kind) && item.kind !== 'Schicht').length };
 }
 
 export function preparationSource(item) {
