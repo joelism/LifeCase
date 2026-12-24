@@ -25,9 +25,12 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
   if (installed) await context.addInitScript(()=>{Object.defineProperty(navigator,'standalone',{value:true});});
   let allowed=false,ready=false,logins=0,refreshes=0,patches=0,confirmScope;
   let row=structuredClone(baseRecord);
-  const assistantWrites=[],writes=[],errors=[],calendarWrites=[],AI=[],briefingCalls=[],scanWrites=[],decisionWrites=[],calendarRequests=[];
+  const assistantWrites=[],writes=[],errors=[],calendarWrites=[],AI=[],briefingCalls=[],scanWrites=[],decisionWrites=[],calendarRequests=[],mailActionWrites=[],mailActionTaskRows=[];
   const conflict = typeof agendaFixture === "string" && agendaFixture.startsWith("conflict");
   let proposalPending=true;
+  const actionFixture=typeof agendaFixture==='string' && agendaFixture.startsWith('mail-actions');
+  let actionPending=true;
+  const actionId='90000000-0000-4000-8000-000000000001';
   const day = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'}).format(homeFixture ? new Date('2026-12-02T21:29:00Z') : new Date());
   const shift={...baseRecord,id:'30000000-0000-4000-8000-000000000001',section:'Kalender',
     fields:{ title:'Schicht Testfiliale', date:day, time:'10:30', endTime:'17:00', kind:'Schicht', status:'Offen' }};
@@ -57,6 +60,14 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
   const farFuture=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'}).format(new Date(Date.now()+120*86400000));
   const future = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'})
     .format(new Date(Date.now()+3*86400000));
+  const actionRow={id:actionId,provider:'microsoft',action_kind:agendaFixture==='mail-actions-undated'?'reply':'submit',
+    action_label:agendaFixture==='mail-actions-undated'?'Antwort senden':'Formular einreichen',
+    sender_label:'Amt Beispiel',subject:'Lehrvertrag Verlängerung',
+    evidence:'Bitte reichen Sie das Formular spätestens am 10.01.2027 ein. <img src=x onerror=alert(1)>',
+    received_at:'2026-12-24T01:10:00Z',due_on:agendaFixture==='mail-actions-undated'?null:'2027-01-10',status:'open'};
+  const fixtureFollowup={id:'91000000-0000-4000-8000-000000000001',provider:'microsoft',document_label:'Bestätigung DEMO',
+    sender_label:'Test Kontakt',subject:'Zusage',evidence:'Wir senden Ihnen die Bestätigung bis 10.01.2027.',due_on:'2027-01-10',
+    received_at:'2026-12-24T01:10:00Z',status:'open'};
   const suggested={id:'40000000-0000-4000-8000-000000000001',provider:'microsoft',intake_key:'fixture',
     details:{title:'Unbestätigtes Gespräch',date:day,time:agendaFixture==='typo'?'18:00':'15:00',endTime:'',reason:'Startzeit bitte prüfen',evidence:'Beispielbeleg: Für das Gespräch wäre 15 Uhr möglich.'}};
   if (conflict) suggested.details={title:'Arzttermin',date:day,time:'17:00',endTime:'',location:'Praxis Nord',
@@ -105,11 +116,31 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
         assert.equal(url.searchParams.get('revision'),'eq.2');
         row={...row,...req.postDataJSON(),revision:3};return json(route,[row]);
       }
+      if(actionFixture){
+        const all=[row,...cases,...mailActionTaskRows];
+        return json(route,single?all.find(item=>'eq.'+item.id===url.searchParams.get('id')):all);
+      }
       if(agendaFixture==='context-queries'){
         const all=[row,shift,...tomorrowRows,...cases,...contextRows];
         return json(route,single?all.find(item=>'eq.'+item.id===url.searchParams.get('id')):all);
       }
       return json(route,single?row:agendaFixture==='scan'?[row,...cases,...scanWrites]:agendaFixture==='shift-conflicts'?[row,...shiftConflicts]:agendaFixture?[row,shift,...(conflict?[doctor]:[]),...tomorrowRows]:[row,...tomorrowRows]);
+    }
+    if (url.pathname.endsWith('/lifecase_mail_actions') && actionFixture) {
+      if (agendaFixture==='mail-actions-auth') return json(route,{code:'42501',message:'insufficient privilege'},403);
+      return json(route,actionPending?[actionRow]:[]);
+    }
+    if (url.pathname.endsWith('/lifecase_followups') && actionFixture) return json(route,[fixtureFollowup]);
+    if (url.pathname.endsWith('/rpc/lifecase_decide_mail_action') && actionFixture) {
+      const payload=req.postDataJSON();mailActionWrites.push(payload);
+      assert.equal(payload.p_action_id,actionId);
+      if (agendaFixture==='mail-actions-duplicate') return json(route,{code:'P0001',message:'Diese Aufgabe oder Frist ist bereits vorhanden. Bitte bestehenden Eintrag prüfen.'},400);
+      if (agendaFixture==='mail-actions-stale' || !actionPending) return json(route,{code:'P0001',message:'Dieser Hinweis wurde bereits bearbeitet. Bitte neu laden.'},400);
+      actionPending=false;
+      if(payload.p_decision!=='accept') return json(route,{status:payload.p_decision==='dismiss'?'dismissed':'done',record:null});
+      const record={...baseRecord,id:'92000000-0000-4000-8000-000000000001',section:'Kalender',fields:{...payload.p_fields,
+        status:'Offen',notes:actionRow.evidence,intakeKey:'mail-action:'+actionId}};
+      mailActionTaskRows.push(record);return json(route,{status:'done',record});
     }
     if (url.pathname.endsWith('/lifecase_appointment_suggestions') && agendaFixture) return json(route,!proposalPending?[]:agendaFixture==='multiple'?[suggested,{...suggested,id:'40000000-0000-4000-8000-000000000002',details:{...suggested.details,title:'Zweiter Vorschlag',time:'16:00'}}]:[suggested]);
     if (url.pathname.endsWith('/rpc/lifecase_decide_appointment') && conflict) {
@@ -176,7 +207,7 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
     await page.getByRole('textbox',{name:'Deine Nachricht'}).fill(text);
     await page.getByRole('button',{name:'Nachricht senden'}).click();
   };
-  return {page,context,assistantWrites,writes,errors,calendarWrites,decisionWrites,calendarRequests,farFuture,get doctor(){return doctor;},AI,briefingCalls,scanWrites,caseId,future,ask,get row(){return row;},get logins(){return logins;},get refreshes(){return refreshes;},get patches(){return patches;},
+  return {page,context,assistantWrites,writes,errors,calendarWrites,decisionWrites,calendarRequests,mailActionWrites,mailActionTaskRows,farFuture,get doctor(){return doctor;},AI,briefingCalls,scanWrites,caseId,future,ask,get row(){return row;},get logins(){return logins;},get refreshes(){return refreshes;},get patches(){return patches;},
     grant:()=>{assert.equal(ready,true);assert.equal(confirmScope.separateWindow,true);allowed=true;}};
 }
 test('shared iPhone-sized browser tab keeps its draft and login through provider consent',async t=>{
@@ -780,4 +811,106 @@ test('indirect dictated information requests are answered locally and not turned
   assert.deepEqual(f.assistantWrites,[]);
   assert.deepEqual(f.calendarWrites,[]);
   assert.deepEqual(f.errors,[]);
+});
+
+async function mailActionReview(f) {
+  await f.page.getByRole('button',{name:'Mehr',exact:true}).click();
+  await f.page.locator('[data-view="Entscheidungen"]:visible').first().click();
+  await f.page.getByRole('heading',{name:'Handlungsbedarf aus E-Mails'}).waitFor();
+  await f.page.getByRole('heading',{name:'Offene Zusagen'}).waitFor();
+}
+test('incoming mail action is reviewed with exact date, source, and selected dossier before atomic task creation',async t=>{
+  const f=await fixture(t,false,'mail-actions');
+  await f.page.getByText(/1 E-Mail-Aufgabe prüfen/).waitFor();
+  await mailActionReview(f);
+  const card=f.page.locator('.mail-action-card');
+  await card.getByRole('heading',{name:'Formular einreichen'}).waitFor();
+  await f.page.getByText('Bestätigung DEMO').waitFor();
+  await card.locator('summary').click();
+  assert.match(await card.locator('blockquote').textContent(),/<img src=x onerror=alert\(1\)>/);
+  assert.equal(await card.locator('blockquote img').count(),0);
+  assert.deepEqual(f.mailActionWrites,[]);
+  await card.getByRole('button',{name:'Aufgabe prüfen'}).click();
+  const form=f.page.locator('dialog form');
+  assert.equal(await form.locator('[name=actionTitle]').inputValue(),'Formular einreichen');
+  assert.equal(await form.locator('[name=actionDate]').inputValue(),'2027-01-10');
+  await form.locator('[name=actionTitle]').fill('Geprüftes Formular einreichen');
+  await form.locator('[name=actionDate]').fill('2027-01-11');
+  await form.locator('[name=actionKind]').selectOption('Frist');
+  await form.locator('[name=actionCaseId]').selectOption(f.caseId);
+  assert.deepEqual(f.mailActionWrites,[]);
+  await form.getByRole('button',{name:'Aufgabe speichern'}).click();
+  await f.page.getByText('Aufgabe übernommen.').waitFor();
+  assert.equal(f.mailActionWrites.length,1);
+  assert.deepEqual(f.mailActionWrites[0].p_fields,{title:'Geprüftes Formular einreichen',date:'2027-01-11',kind:'Frist',caseIds:[f.caseId]});
+  assert.equal(f.mailActionTaskRows.length,1);
+  assert.equal(await card.count(),0);
+  await f.page.getByText('Bestätigung DEMO').waitFor();
+  assert.deepEqual(f.writes,[]);
+  assert.deepEqual(f.errors,[]);
+});
+test('an undated mail action never invents a deadline and dismissing does not create a task',async t=>{
+  const f=await fixture(t,false,'mail-actions-undated');
+  await mailActionReview(f);
+  const card=f.page.locator('.mail-action-card');
+  await card.getByText('Kein eindeutiges Datum').waitFor();
+  await card.getByRole('button',{name:'Aufgabe prüfen'}).click();
+  const form=f.page.locator('dialog form');
+  assert.equal(await form.locator('[name=actionDate]').inputValue(),'');
+  await form.locator('[name=actionKind]').selectOption('Frist');
+  await form.getByRole('button',{name:'Aufgabe speichern'}).click();
+  assert.deepEqual(f.mailActionWrites,[]);
+  await form.getByRole('button',{name:'Abbrechen'}).click();
+  await card.getByRole('button',{name:'Ignorieren'}).click();
+  await f.page.getByText('Vorschlag wird nicht weiter verfolgt.').waitFor();
+  assert.equal(f.mailActionWrites.length,1);
+  assert.equal(f.mailActionWrites[0].p_decision,'dismiss');
+  assert.deepEqual(f.mailActionTaskRows,[]);
+  assert.deepEqual(f.writes,[]);
+});
+test('accepting an undated mail action creates only an undated task',async t=>{
+  const f=await fixture(t,false,'mail-actions-undated');
+  await mailActionReview(f);
+  await f.page.locator('.mail-action-card').getByRole('button',{name:'Aufgabe prüfen'}).click();
+  await f.page.locator('dialog form').getByRole('button',{name:'Aufgabe speichern'}).click();
+  await f.page.getByText('Aufgabe übernommen.').waitFor();
+  assert.equal(f.mailActionWrites[0].p_fields.date,'');
+  assert.equal(f.mailActionWrites[0].p_fields.kind,'Aufgabe');
+  assert.equal(f.mailActionTaskRows[0].fields.date,'');
+});
+test('stale or duplicate mail action acceptance fails safely; no direct writes and proposal remains visible',async t=>{
+  for (const mode of ['mail-actions-duplicate','mail-actions-stale']) {
+    const f=await fixture(t,false,mode);
+    await mailActionReview(f);
+    const card=f.page.locator('.mail-action-card');
+    await card.getByRole('button',{name:'Aufgabe prüfen'}).click();
+    const form=f.page.locator('dialog form');
+    await form.getByRole('button',{name:'Aufgabe speichern'}).click();
+    await form.locator('.form-error:not([hidden])').waitFor();
+    assert.equal(f.mailActionWrites.length,1);
+    assert.deepEqual(f.mailActionTaskRows,[]);
+    assert.deepEqual(f.writes,[]);
+    await form.getByRole('button',{name:'Abbrechen'}).click();
+    await card.waitFor();
+  }
+});
+test('failed mail actions authorization does not expose source or allow a task; old follow-ups stay available',async t=>{
+  const f=await fixture(t,false,'mail-actions-auth');
+  await mailActionReview(f);
+  await f.page.getByText('Der Zugriff wurde verweigert. Prüfe deine Anmeldung.').waitFor();
+  assert.equal(await f.page.locator('.mail-action-card').count(),0);
+  await f.page.getByText('Bestätigung DEMO').waitFor();
+  assert.deepEqual(f.mailActionWrites,[]);
+  assert.deepEqual(f.mailActionTaskRows,[]);
+});
+
+test('marking the requested action as already completed consumes only the suggestion and preserves existing promises',async t=>{
+  const f=await fixture(t,false,'mail-actions');
+  await mailActionReview(f);
+  await f.page.locator('.mail-action-card').getByRole('button',{name:'Bereits erledigt'}).click();
+  await f.page.getByText('Handlungsbedarf als erledigt markiert.').waitFor();
+  assert.equal(f.mailActionWrites[0].p_decision,'complete');
+  assert.deepEqual(f.mailActionTaskRows,[]);
+  await f.page.getByText('Bestätigung DEMO').waitFor();
+  assert.deepEqual(f.writes,[]);
 });
