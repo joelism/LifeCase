@@ -26,3 +26,13 @@ test('exact excerpts keep the source and page, and unsupported facts are not sup
   assert.deepEqual(result.map(x=>[x.source.id,x.page,x.quote]),[['file:p',2,'Senden Sie das Formular bis 14.12.2026.']]);
   assert.deepEqual(matchEvidence(sources,'Wie viel kostet das?'),[]);
 });
+
+test('explicit indirect links include medical certificate and prescription attachments, not unrelated documents',()=>{
+  const note=row('note','Gespräche','Besprechung',{caseIds:[case1.id],documentIds:['cert','prescription','archived']});
+  const cert=row('cert','Arztzeugnisse','Bescheinigung');
+  const prescription=row('prescription','Rezepte','Rezept');
+  const archived={...row('archived','Arztzeugnisse','Alt'),archived_at:'2026-11-12'};
+  const notLinked=row('wrong','Rezepte','Fremd');
+  const files=[cert,prescription,archived,notLinked].map(r=>({id:r.id,record_id:r.id,mime_type:'application/pdf',original_name:r.id+'.pdf',uploaded_at:'2026-12-02'}));
+  assert.deepEqual(sourceForDossier([case1,note,cert,prescription,archived,notLinked],files,case1).map(r=>r.id),['file:cert','file:prescription']);
+});
