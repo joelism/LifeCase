@@ -1,6 +1,8 @@
-import { appointmentDayQuestion, interpretAppointment, interpretTask } from './calendar-assistant.js';
+import { appointmentDayQuestion, appointmentQueryFacts, calendarRecordTitle, interpretAppointment, interpretTask } from './calendar-assistant.js';
 import { dossierEntries } from './assistant-dossiers.js';
-import { calendarEntries, dateOf, isActive, nameOf, sectionOf, showDate, today, value } from './model.js';
+import { calendarDayEntries, calendarOccurrenceKey } from './calendar-conflicts.js';
+import { preparationContext, preparationForRow } from './planning.js';
+import { CH_ZONE, calendarEntries, dateOf, isActive, nameOf, sectionOf, showDate, shiftDate, today, value } from './model.js';
 
 const fold = input => String(input ?? '').normalize('NFKD').replace(/\p{Diacritic}/gu,'').toLocaleLowerCase('de-CH')
   .replace(/ß/g,'ss').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
@@ -11,14 +13,23 @@ const mutationVerb = /\b(?:eintragen|erfassen|speichern|notieren|festhalten|hint
 const imperative = /^(?:bitte\s+)?(?:trag(?:e)?\b|erfass\p{L}*\b|speicher\p{L}*\b|notier\p{L}*\b|halt\p{L}*\b|hinterleg\p{L}*\b|leg\p{L}*\b|füg\p{L}*\b|plan\p{L}*\b|blockier\p{L}*\b|verschieb\p{L}*\b|verleg\p{L}*\b|änder\p{L}*\b|korrigier\p{L}*\b|archivier\p{L}*\b|lösch\p{L}*\b|entfern\p{L}*\b|markier\p{L}*\b|schreib\p{L}*\b|erinner\p{L}*\b|setz\p{L}*\b)/iu;
 const editingExisting = /\b(?:verschieb\p{L}*|verleg\p{L}*|korrigier\p{L}*|änder\p{L}*|absag\p{L}*|stornier\p{L}*|lösch\p{L}*|archivier\p{L}*|entfern\p{L}*)\b/iu;
 const questionStart = /^(?:bitte\s+)?(?:was|welch\p{L}*|wann|wo|wie|wieviel|warum|weshalb|habe? ich|hab ich|muss ich|soll ich|kann ich|darf ich|bin ich|ist|sind|steht|stehen|gibt es|kannst du|könntest du|würdest du|zeige?|schau|such\p{L}*|find\p{L}*|prüf\p{L}*|lies|liste)\b/iu;
+// An indirect information request is still a question, even when dictated
+// without punctuation and even if it mentions the verb for a possible change.
+const informationClause = /\b(?:ob|wann|wie|warum|weshalb|wieso)\s+(?:ich|wir|du|er|sie|es|man|mein(?:e[nmrs]?)?|der|die|das)\b/iu;
+const informationLead = /^(?:bitte\s+)?(?:sag\p{L}*\s+mir|erklär\p{L}*\s+mir|zeig\p{L}*\s+mir|ich\s+(?:möchte|will|würde\s+gern(?:e)?)\s+(?:gern(?:e)?\s+)?(?:wissen|erfahren)|ich\s+bin\s+(?:mir\s+)?nicht\s+sicher|ich\s+frage\s+mich)\b/iu;
+const informationVerb = /\b(?:sagen|erklären|erklaren|zeigen|nachsehen|nachschauen|prüfen|prufen|kontrollieren|sehen|herausfinden|rausfinden|wissen|überprüfen|checken|abklären|schauen|feststellen|auskunft)\b/iu;
+export const uncertainInput = input => /\b(?:vielleicht|eventuell|möglicherweise|moeglicherweise|vermutlich|wahrscheinlich|ich\s+glaube|ich\s+denke|nicht\s+sicher|könnte\s+sein|koennte\s+sein)\b/iu.test(input ?? '');
+const informationRequest = text => informationLead.test(text) || informationClause.test(text) ||
+  (/^(?:bitte\s+)?(?:kannst|könntest|würdest)\s+du\b/iu.test(text) && informationVerb.test(text));
 export function explicitMutationRequest(input) {
   const text=String(input ?? '').trim();
+  if (informationRequest(text)) return false;
   return imperative.test(text) || (/^(?:bitte\s+)?(?:kannst|könntest|würdest)\s+du\b/iu.test(text) && mutationVerb.test(text) &&
-    !/\b(?:sagen|erklären|erklaren|zeigen|nachsehen|nachschauen|prüfen|prufen)\b/iu.test(text));
+    !informationVerb.test(text));
 }
 export function isReadOnlyQuestion(input) {
   const text=String(input ?? '').trim();
-  return !explicitMutationRequest(text) && (text.includes('?') || questionStart.test(text));
+  return informationRequest(text) || (!explicitMutationRequest(text) && (text.includes('?') || questionStart.test(text) || uncertainInput(text)));
 }
 const personalDomains = /\b(?:kalender|(?:arzt|zahnarzt|therapie|kontroll)?termin\p{L}*|arztbesuch|dossier\p{L}*|fall|aufgabe\p{L}*|frist\p{L}*|mail\p{L}*|dokument\p{L}*|schicht\p{L}*|erinnerung\p{L}*|arztzeugnis\p{L}*|rezept\p{L}*)\b/iu;
 // Common personal-account questions use existing local records. A query about
@@ -27,17 +38,25 @@ export function localContextRequest(input, now = new Date(), lastDay = '') {
   const text=String(input ?? '').trim();
   if (!isReadOnlyQuestion(text) || /\b(?:wie (?:kann|erstelle|erfasse|funktioniert|speichere)|was bedeutet|warum ist eine|was ist ein)\b/iu.test(text)) return null;
   const askDay=appointmentDayQuestion(text,now);
-  const parsed=interpretAppointment(text,null,now,lastDay);
-  const parsedDay=parsed.draft?.date;
+  const queryFacts=appointmentQueryFacts(text,now);
+  const parsedDay=queryFacts.dates.length===1?queryFacts.dates[0]:'';
+  const explicitTime=queryFacts.times.length===1?queryFacts.times[0]:'';
   const date=dateValid(parsedDay)?parsedDay:today(now);
   const followup = /^(?:und\s+)?(?:danach|davor|zuerst|als nächstes|noch|was noch|wann genau|morgen|heute)(?:\s|[?!.,]|$)/iu.test(text) ||
     /\b(?:den tag|tagesplan)\b.*\b(?:nochmals|noch einmal|erneut)\b/iu.test(text);
-  const prior=dateValid(lastDay)&&followup?lastDay:'';
+  const prior=dateValid(lastDay)&&(followup||/^(?:und\s+am|und\s+(?:nächsten|kommenden))\b/iu.test(text))?lastDay:'';
   const day=parsedDay||prior||date;
-  const caseMatch=/\b(?:dossier|fall)\s*[:«"']?\s*(.+?)(?:[»"']|\s+(?:noch offen|offen|fällig|aktuell|anstehend|ausstehend|erledigt))?[?.!]*$/iu.exec(text);
-  if (caseMatch && /\b(?:wie|was|welch\p{L}*|offen|stand|status|fehl\p{L}*|ansteh\p{L}*|fällig)\b/iu.test(text))
-    return {kind:'case',query:caseMatch[1].replace(/[?.!]$/u,'').trim().slice(0,160)};
-  if (/\b(?:mailvorschlag|mailvorschläge|terminänderung\p{L}*|widerspr\p{L}*|entscheidung\p{L}*|zeitkonflikt\p{L}*)\b/iu.test(text) ||
+  const caseMatch=/\b(?:dossier|fall)\s*[:«"']?\s*(.+?)(?:[»"']|\s+(?:noch offen|offen|fällig|aktuell|anstehend|ausstehend|erledigt|vorbereiten|mitbringen|erledigen|prüfen|anschauen))?[?.!]*$/iu.exec(text);
+  const caseQuery=caseMatch ? caseMatch[1].replace(/[?.!]$/u,'').trim().slice(0,160) : '';
+  const preparation=!/\b(?:musste\p{L}*|letzte\p{L}*|gestern|damals)\b/iu.test(text)&&/\b(?:vorbereit\p{L}*|mitbring\p{L}*)\b/iu.test(text)&&
+    /\b(?:\p{L}*(?:gespräch|besprechung|termin)\p{L}*|dossier\p{L}*|fall|arztbesuch)\b/iu.test(text);
+  if(preparation) {
+    if(askDay) return {kind:'clarify',reply:askDay};
+    return {kind:'prepare',text,caseQuery,day:dateValid(parsedDay)?parsedDay:'',time:explicitTime};
+  }
+  if (caseQuery && (/\b(?:wie|was|welch\p{L}*|offen\p{L}*|stand|status|fehl\p{L}*|ansteh\p{L}*|fällig|aufgabe\p{L}*|frist\p{L}*)\b/iu.test(text)))
+    return {kind:'case',query:caseQuery};
+  if (/\b(?:mailvorschlag|mailvorschläge|terminänderung\p{L}*|widerspr\p{L}*|entscheidung\p{L}*|entscheid\p{L}*|zeitkonflikt\p{L}*)\b/iu.test(text) ||
       /\bmail\p{L}*\b/iu.test(text)&&/\b(?:offen|geändert|prüf\p{L}*|verschob\p{L}*)\b/iu.test(text)) return {kind:'decisions'};
   if (/\b(?:aufgabe\p{L}*|frist\p{L}*|wiedervorlage\p{L}*|erinnerung\p{L}*|todo\p{L}*|erledigen|nachfassen)\b/iu.test(text) ||
       /\b(?:was (?:ist|steht) noch offen|was fehlt noch|was muss ich noch)\b/iu.test(text)) {
@@ -45,10 +64,21 @@ export function localContextRequest(input, now = new Date(), lastDay = '') {
     return {kind:'tasks',day,explicitDate:dateValid(parsedDay)||Boolean(prior)};
   }
   if (/\b(?:mitbringen|unterlagen|dokument\p{L}*|gesagt|besprochen|letzten|gestern|damals)\b/iu.test(text)) return null;
-  if (/\b(?:kalender|agenda|(?:arzt|zahnarzt|therapie|kontroll)?termin\p{L}*|arztbesuch|arbeitsschicht\p{L}*|schicht\p{L}*|arbeitszeit\p{L}*|arbeit\p{L}*|besprechung\p{L}*|gespräch\p{L}*)\b/iu.test(text) ||
-    /\b(?:was steht .+ an|wie sieht .+ tag aus|was habe ich .+ vor|wann bin ich frei|was steht an)\b/iu.test(text) || prior) {
+  const agendaQuestion=/\b(?:kalender|agenda|(?:arzt|zahnarzt|therapie|kontroll)?termin\p{L}*|arztbesuch|arbeitsschicht\p{L}*|schicht\p{L}*|arbeitszeit\p{L}*|arbeit\p{L}*|besprechung\p{L}*|gespräch\p{L}*)\b/iu.test(text) ||
+    /\b(?:was steht .+ an|wie sieht .+ tag\b|was habe ich .+ vor|wann bin ich frei|habe ich .+ frei|was steht an|was kommt (?:heute|morgen|übermorgen)|auf dem plan steht)\b/iu.test(text) || prior;
+  if (agendaQuestion) {
     if (askDay) return {kind:'clarify',reply:askDay};
-    return {kind:'agenda',day:dateValid(day)?day:date};
+    const selectedDay=dateValid(day)?day:date;
+    if(!parsedDay && /\b(?:nächste[nrs]?|nächs?tes)\b.*\b(?:arzt|zahnarzt|therapie|kontroll)?termin\p{L}*\b/iu.test(text)) return {kind:'agenda',day:selectedDay,mode:'next'};
+    const work=/\b(?:arbeit\p{L}*|schicht\p{L}*|frei)\b/iu.test(text)&&
+      !/\b(?:termin\p{L}*|gespräch\p{L}*|besprechung\p{L}*)\b/iu.test(text);
+    if(work) return {kind:'agenda',day:selectedDay,mode:'work'};
+    if(explicitTime&&/\b(?:(?:arzt|zahnarzt|therapie|kontroll)?termin\p{L}*|arztbesuch|gespräch\p{L}*|besprechung\p{L}*)\b/iu.test(text))
+      return {kind:'agenda',day:selectedDay,mode:'at',time:explicitTime,
+        medical:/\b(?:arzt|zahnarzt|therapie)(?:termin|besuch)?\b/iu.test(text)};
+    if(selectedDay===today(now)&&/\bheute\b/iu.test(text)&&/\b(?:noch|rest|übrig)\b/iu.test(text))
+      return {kind:'agenda',day:selectedDay,mode:'remaining'};
+    return {kind:'agenda',day:selectedDay};
   }
   return null;
 }
@@ -71,6 +101,7 @@ const clarify = reply => ({result:{action:'clarify',reply},review:false});
 // misclassified the question. Only explicit grounded commands can save directly.
 export function guardAssistantResult(result, {input='', now=new Date(), lastDate='', pendingDraft=null, priorUser='', priorAssistant=''} = {}) {
   if (!result || !mutatingAction(result)) return {result,review:false};
+  if (uncertainInput(input) && (!explicitMutationRequest(input)||['appointment','task','sleep'].includes(result.action))) return clarify('Diese Angaben sind noch nicht eindeutig. Bitte bestätige Tag und Uhrzeit bzw. die gewünschte Aktion; ich habe nichts geändert.');
   if (isReadOnlyQuestion(input)) return clarify('Meinst du eine Auskunft zu deinen bestehenden Einträgen? Ich habe nichts geändert.');
   if (!['appointment','task'].includes(result.action)) return {result,review:false};
   const fields={...result.fields};
@@ -149,12 +180,83 @@ export function localCaseOverview(rows, dossier, day=today()) {
   const docs=entries.filter(row=>['Beweismittel','Arztzeugnisse','Rezepte'].includes(sectionOf(row)));
   const upcoming=calendarEntries(entries).filter(item=>item.state==='Offen'&&item.date>=day&&['Termin','Gespräch','Arztbesuch'].includes(item.kind));
   const lines=['«'+nameOf(dossier)+'» · '+entries.length+' verknüpfte Einträge'];
-  if(taskRows.length)lines.push('Offene Aufgaben/Fristen ('+taskRows.length+'):',...taskRows.sort((a,b)=>(value(a,'date')||'9999').localeCompare(value(b,'date')||'9999')).slice(0,5).map(row=>nameOf(row)+(dateOf(row)?' · '+showDate(dateOf(row)):'')));
+  if(taskRows.length)lines.push('Offene Aufgaben/Fristen ('+taskRows.length+'):',...taskRows.sort((a,b)=>(value(a,'date')||'9999').localeCompare(value(b,'date')||'9999')).slice(0,5).map(row=>nameOf(row)+(value(row,'date')?' · '+showDate(value(row,'date')):' · Ohne Datum')));
   if(upcoming.length)lines.push('Nächste Termine:',...upcoming.slice(0,3).map(item=>showDate(item.date)+(item.time?' · '+item.time:'')+' · '+nameOf(item.row)));
   if(docs.length)lines.push('Verknüpfte Dokumente: '+docs.length);
   if(!taskRows.length&&!upcoming.length)lines.push('Keine verknüpften offenen Aufgaben oder kommenden Termine gefunden.');
-  const recent=entries.slice(0,4).map(row=>[dateOf(row)&&showDate(dateOf(row)),sectionOf(row),nameOf(row)].filter(Boolean).join(' · '));
+  const recent=entries.slice(0,4).map(row=>[sectionOf(row)==='Kalender'&&!value(row,'date')?'Ohne Datum':
+    dateOf(row)&&showDate(dateOf(row)),sectionOf(row),nameOf(row)].filter(Boolean).join(' · '));
   if(recent.length)lines.push('Weitere verknüpfte Einträge:',...recent);
   return lines.join('\n');
 }
 
+
+const localClock=new Intl.DateTimeFormat('sv-SE',{hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:CH_ZONE});
+const appointmentKinds=new Set(['Termin','Gespräch','Arztbesuch']);
+const actualAppointment=item=>appointmentKinds.has(item.kind)&&!item.external?.lifeCasePause&&!item.external?.allDay;
+const itemTitle=item=>item.external?.title || (item.row?calendarRecordTitle(item.row):'');
+function ongoingOrFuture(item,day,clock) {
+  if(item.continuation) return !item.continuation.until||item.continuation.until>clock;
+  if(item.date!==day || !clockValid(item.time) || item.time>=clock) return true;
+  return (dateValid(item.endDate)&&item.endDate>day)||(clockValid(item.endTime)&&item.endTime>clock);
+}
+export function localAgendaSelection(entries,request,now=new Date()) {
+  const day=request.day, clock=localClock.format(now);
+  const open=entries.filter(item=>item.state==='Offen');
+  const items=calendarDayEntries(open,day);
+  if(request.mode==='work') return {entries:items.filter(item=>item.kind==='Schicht')};
+  if(request.mode==='remaining') return {entries:items.filter(item=>taskKinds.has(item.kind)||
+    !['Termin','Gespräch','Arztbesuch','Schicht','Pause'].includes(item.kind)||ongoingOrFuture(item,day,clock))};
+  if(request.mode==='at') {
+    const time=request.time;
+    const at=items.filter(actualAppointment).filter(item=>item.continuation?
+      (!item.continuation.until||item.continuation.until>time):clockValid(item.time)&&
+      (item.time===time||(item.time<time&&(item.endDate>day||clockValid(item.endTime)&&item.endTime>time))));
+    const medical=item=>item.kind==='Arztbesuch'||Boolean(item.row?.fields?.appointmentType)||
+      /\b(?:arzt|arzttermin|arztbesuch|zahnarzt|psycholog\p{L}*|therapi\p{L}*)\b/iu.test(itemTitle(item));
+    const candidates=request.medical?at.filter(medical):at;
+    return {entries:candidates,alternatives:candidates.length?[]:at,
+      untimed:items.filter(actualAppointment).filter(item=>!item.continuation&&!clockValid(item.time)&&(request.medical?medical(item):true)).length};
+  }
+  if(request.mode==='next') {
+    const end=shiftDate(day,30);
+    const byKey=new Map();
+    for(const item of open.filter(actualAppointment)){
+      const date=item.external?.originalDate||item.date;
+      const time=item.external?.originalTime??item.time;
+      if(!dateValid(date)||date<day||date>end||date===day&&clockValid(time)&&time<clock)continue;
+      const key=calendarOccurrenceKey(item)||(item.row?.id?'local|'+item.row.id:'');
+      if(!key||byKey.has(key))continue;
+      byKey.set(key,{...item,date,time});
+    }
+    const ordered=[...byKey.values()].sort((a,b)=>(a.date+(clockValid(a.time)?a.time:'24:00')).localeCompare(b.date+(clockValid(b.time)?b.time:'24:00')));
+    const first=ordered.find(item=>clockValid(item.time));
+    const undated=ordered.filter(item=>!clockValid(item.time)&&(!first||item.date<=first.date));
+    return {entries:first?[first]:undated.slice(0,3),untimed:undated.length,through:end};
+  }
+  return {entries:items};
+}
+
+export function localPreparationCandidates(rows,request,now=new Date(),dossier=null) {
+  const day=today(now), clock=localClock.format(now);
+  const pool=dossier?dossierEntries(rows,dossier.id):rows;
+  const active=calendarEntries(pool).filter(item=>item.state==='Offen'&&actualAppointment(item));
+  const filtered=active.filter(item=>(request.day?item.date===request.day:
+    item.date>=day&&item.date<=shiftDate(day,30)&&ongoingOrFuture(item,day,clock))&&
+    (!request.time||item.time===request.time));
+  const exact=filtered.filter(item=>{const title=itemTitle(item);return fold(title).length>=3&&contains(request.text,title)&&
+    !/^(?:termin|gesprach|besprechung|arzttermin|arztbesuch)$/iu.test(fold(title));});
+  const medical=/\b(?:arzttermin|arztbesuch|zahnarzt|therapie)\b/iu.test(request.text);
+  const broader=medical?filtered.filter(item=>item.kind==='Arztbesuch'||Boolean(item.row?.fields?.appointmentType)||
+    /\b(?:arzt|arzttermin|arztbesuch|zahnarzt|therapie)\b/iu.test(itemTitle(item))):filtered;
+  // Exact title matches lead; otherwise present the possibilities for a user to identify, never choose one silently.
+  const candidateItems=exact.length?exact:broader;
+  return candidateItems.map(item=>{
+    const source=preparationForRow(item.row);
+    if(!source)return null;
+    const prep=rows.find(row=>isActive(row)&&sectionOf(row)==='Vorbereitung'&&value(row,'subjectKey')===source.key);
+    const context=preparationContext(rows,source,prep);
+    return {row:item.row,date:item.date,time:item.time,title:itemTitle(item),documents:context.documents,
+      exact:exact.includes(item)};
+  }).filter(Boolean);
+}
