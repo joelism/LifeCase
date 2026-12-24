@@ -11,6 +11,8 @@ const movedPattern = /verschoben|verschiebung|verlegt|terminänderung|reschedul|
 // Times with an explicit zone are not necessarily Swiss local time. Request review rather than silently importing.
 const explicitZonePattern = /\b(?:UTC|GMT|CET|CEST|MEZ|MESZ|[EP]ST|[EP]DT|BST|IST|JST|AEST|AEDT)\b|(?:UTC|GMT)\s*[+-]\d{1,2}(?::?\d{2})?|\b\d{1,2}:[0-5]\d(?:\s+Uhr)?\s*[+-]\d{2}:?\d{2}\b|(?:Europe|America|Asia|Australia|Pacific)\/[A-Za-z_]+/u;
 const uncertainPattern = /\b(?:verfügbar|zeitfenster|welche uhrzeit|wann.{0,30}passen|würde.{0,20}passen|availability)\b|voraussichtlich|unverbindlich|würde.{0,40}passen|alternativ|terminvorschlag|könnten|falls.{0,40}passt|möchtest du|tentative|proposed|subject to change/i;
+const proposalLanguage = /\b(?:vorschlag|vorschlagen|schlag\p{L}*\s+.{0,50}\bvor|würde\s+.{0,50}\b(?:gehen|passen|vorschlagen|anbieten)|wäre[n]?\s+(?:noch\s+)?möglich|(?:Uhr|Termin|Zeit)\s+(?:ist|sind)\s+(?:noch\s+)?möglich|hätten?\s+Sie\b.{0,100}\bZeit|hättest\s+du\b.{0,100}\bZeit|kann\s+der\s+Termin|sollen\s+wir|noch nicht bestätigt|noch offen|nicht definitiv|bitte\s+(?:um\s+)?(?:terminbestätigung|den Termin bestätigen|bestätigen Sie)|bestätigen Sie bitte|können (?:wir|Sie)\b.{0,130}\?|please confirm the appointment|would you be available|suggested time|tentative)\b/iu;
+const explicitConfirmation = /\b(?:terminbestätigung|terminbestaetigung|bestätigt|bestätigen|vereinbart|festgelegt|fest vereinbart|einladung|confirmed|confirmation|scheduled|invitation)\b|\b(?:ich|wir)\s+(?:lade|laden)\b[\s\S]{0,220}?\bein\b|\bfindet\b[\s\S]{0,180}?\bstatt\b/iu;
 const noisePattern = /\b(?:bestellung|rechnung|zahlung|lieferung|abo|newsletter|angebot|nur gültig|öffnungszeit\w*|unsubscribe|shipment|invoice|newsletter|discount|sale)\b/i;
 
 const training = {
@@ -227,7 +229,7 @@ export function detectAppointments({ subject = '', body = '', reference = new Da
   const canceled = canceledPattern.test(complete);
   const moved = movedPattern.test(complete);
   const explicitZone = mode === 'mail' && explicitZonePattern.test(complete);
-  const ambiguous = uncertainPattern.test(complete) || canceled || moved || explicitZone;
+  const ambiguous = uncertainPattern.test(complete) || proposalLanguage.test(complete) || canceled || moved || explicitZone;
   if (mode === 'mail' && !eventSignal) return [];
   if (mode === 'mail' && noisePattern.test(headline) && !fixedPattern.test(headline)) return [];
   const title = documentTitle(lines, subject);
@@ -243,7 +245,7 @@ export function detectAppointments({ subject = '', body = '', reference = new Da
       .map(item => [item.time + '|' + item.endTime, item])).values()];
     const localLine = [lines[index - 1], line, lines[index + 1]].filter(Boolean).join(' ');
     const place = locationSource(lines,index,reference);
-    const cleanSignal = eventSignal && (fixedPattern.test(headline) || appointmentScore(headline + ' ' + localLine) >= 0.73);
+    const cleanSignal = eventSignal && explicitConfirmation.test(headline + ' ' + localLine);
     for (const [position, date] of dates.entries()) {
       if (mode === 'mail' && (date.date < referenceDay || Date.parse(date.date) - Date.parse(referenceDay) > 370 * 86400000)) continue;
       const when = times.length === dates.length ? times[position] : times.length === 1 && dates.length === 1 ? times[0] : null;
@@ -255,14 +257,14 @@ export function detectAppointments({ subject = '', body = '', reference = new Da
           (date.explicitYear || Date.parse(date.date) - Date.parse(referenceDay) <= 90 * 86400000)),
         reviewReason: canceled && moved ? 'Absage oder Verschiebung – bitte prüfen' : canceled ? 'Absage – bitte prüfen' :
           moved ? 'Terminverschiebung – bitte prüfen' : explicitZone ? 'Zeitzone bitte prüfen' :
-          ambiguous ? 'Termin möglicherweise unverbindlich' : !when ? 'Startzeit bitte prüfen' : '',
+          ambiguous ? 'Termin möglicherweise unverbindlich' : !when ? 'Startzeit bitte prüfen' : !cleanSignal ? 'Terminbestätigung nicht eindeutig' : '',
       });
     }
   }
   // Prefer one explicitly labelled new date/time in a rescheduling message. Never
   // guess which of two unlabelled times is correct; those remain manual proposals.
   // A real cancellation or conditional offer suppresses this shortcut.
-  if (mode === 'mail' && moved && !canceled && !uncertainPattern.test(complete)) {
+  if (mode === 'mail' && moved && !canceled && !uncertainPattern.test(complete) && !proposalLanguage.test(complete)) {
     const targets = new Map();
     for (const [index,line] of lines.entries()) {
       const marker = /\b(?:neu(?:er\s+Termin)?\s*(?:am\b|um\b|:|auf\b)|stattdessen\b|(?:verschoben|verlegt)\s+(?:wird\s+)?auf\b|(?:wird|werden|muss)\b[^.!?;\n]{1,100}?\bauf\b|rescheduled\s+to\b)\s*/iu.exec(line);

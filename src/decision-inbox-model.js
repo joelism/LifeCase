@@ -75,6 +75,24 @@ export function activeMailSuggestions(suggestions = [], day = swissToday()) {
     (!day || item.details.date >= day));
 }
 
+// The automatic ingestion RPC creates calendar records without a suggestion;
+ // an explicitly reviewed mail has the same intake key as its suggestion.
+export function recentMailAppointments(rows = [], now = new Date()) {
+  const end=now.getTime(), start=end-24*3600000;
+  return rows.filter(row=>{
+    const f=row.fields || {}, created=Date.parse(row.created_at);
+    return isActive(row) && sectionOf(row)==='Kalender' && eventKinds.has(f.kind) &&
+      ['microsoft','google'].includes(f.intakeSource) && typeof f.intakeKey==='string' &&
+      /^mail:(?:microsoft|google):[a-f0-9]{64}:\d{4}-\d{2}-\d{2}:(?:[01]\d|2[0-3]):[0-5]\d$/.test(f.intakeKey) &&
+      Number.isFinite(created) && created>=start && created<=end &&
+      !['Abgesagt','Storniert','Archiviert'].includes(f.status);
+  }).sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at));
+}
+export function automaticMailAppointments(rows, reviewedKeys, now = new Date()) {
+  if(!(reviewedKeys instanceof Set)) return [];
+  return recentMailAppointments(rows,now).filter(row=>!reviewedKeys.has(row.fields.intakeKey));
+}
+
 export function buildDecisionInbox({ rows = [], external = [], suggestions = [], today } = {}) {
   const agenda = [...new Map(displayedAgenda(rows, external).filter(e => e.state === 'Offen' &&
     blockingKinds.has(e.kind) && isDate(e.date)).map(e => [eventId(e),eventData(e)])).values()]

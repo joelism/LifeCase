@@ -158,3 +158,34 @@ test('mail venue context excludes billing and correspondence, accepts arrival ch
     assert.equal(appointmentSuggestionLocation({location:'',evidence:proposal.evidence}),proposal.location);
   }
 });
+
+test('only a definite appointment is automatically eligible, even with a misleading confirmation subject',()=>{
+  const reference=new Date('2026-12-24');
+  const definite=detectAppointments({subject:'Standortgespräch',body:'Ich lade Sie für das Gespräch am 25.02.2027 um 14:00 Uhr an die Beispielstrasse 1, in 5000 Aarau ein.',reference})[0];
+  assert.equal(definite.automatic,true);
+  assert.equal(detectAppointments({subject:'Terminbestätigung',body:'Ihr Termin findet am 25.02.2027 um 14:00 Uhr statt. Parken ist möglich.',reference})[0].automatic,true);
+  for(const prose of [
+    'Ich schlage den Termin am 25.02.2027 um 14:00 Uhr vor.',
+    'Der Termin am 25.02.2027 um 14:00 Uhr wäre möglich.',
+    'Hätten Sie am 25.02.2027 um 14:00 Uhr Zeit für das Gespräch?',
+    'Termin am 25.02.2027 um 14:00 Uhr, noch nicht bestätigt.',
+    'Ich würde den Termin am 25.02.2027 um 14:00 Uhr vorschlagen.',
+  ]){
+    const [item]=detectAppointments({subject:'Terminbestätigung',body:prose,reference});
+    assert.ok(item,prose);assert.equal(item.automatic,false,prose);
+  }
+});
+test('automatic mail appointment checks connected calendars only for an otherwise confirmed candidate, fails closed on unavailable sources',async()=>{
+  const {guardAutomaticMail}=await import('../supabase/functions/lifecase-connect/mail-poll.js');
+  const candidate={title:'Standortgespräch',date:'2027-02-25',time:'14:00',automatic:true};
+  assert.equal((await guardAutomaticMail(candidate,async()=>[])).automatic,true);
+  const same={title:'Standortgespräch',date:candidate.date,time:'15:00',endTime:'15:30',busy:true};
+  const overlap={title:'Arbeit',date:candidate.date,time:'13:00',endTime:'15:00',busy:true};
+  for(const event of [same,overlap])assert.equal((await guardAutomaticMail(candidate,async()=>[event])).automatic,false);
+  assert.equal((await guardAutomaticMail(candidate,async()=>[{...overlap,busy:false}])).automatic,true);
+  assert.equal((await guardAutomaticMail(candidate,async()=>[{...overlap,allDay:true}])).automatic,true);
+  assert.equal((await guardAutomaticMail(candidate,async()=>{throw Error('provider down')})).automatic,false);
+  let calls=0;const tentative={...candidate,automatic:false};
+  assert.equal(await guardAutomaticMail(tentative,async()=>{calls++;return []}),tentative);
+  assert.equal(calls,0);
+});

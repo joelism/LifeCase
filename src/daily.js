@@ -1,8 +1,8 @@
 import { archive, findRecord, message, records, saveImportedMail, saveIntakeRecordOutcome, findIntakeRecord, saveRecord, storeImportedOriginal, userError } from './backend.js';
 import { connection } from './connections-api.js';
 import { expandEvents, providers } from './connected-model.js';
-import { dailyData, decideSuggestion, setDailyRules } from './daily-api.js';
-import { activeMailSuggestions, buildDecisionInbox, exactMailEvent } from './decision-inbox-model.js';
+import { dailyData, decideSuggestion, reviewedMailKeys, setDailyRules } from './daily-api.js';
+import { activeMailSuggestions, automaticMailAppointments, buildDecisionInbox, exactMailEvent, recentMailAppointments } from './decision-inbox-model.js';
 import { itemsOf } from './daily-views.js';
 import { closeDialog, errorAt, openDialog, openRecord } from './editor.js';
 import { icon } from './icons.js';
@@ -25,6 +25,29 @@ const hasRealDate = date => /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(
 export function makeDaily(ctx, getAccounts) {
   const state = initial();
   const activeSuggestions = () => activeMailSuggestions(state.suggestions,today());
+  let verifiedAutoKeys=new Set(), autoSignature='', autoPending='', autoSerial=0, autoChecked=0;
+  const automaticImports = () => recentMailAppointments(ctx.rows()).filter(row=>verifiedAutoKeys.has(row.fields.intakeKey));
+  async function refreshAutomaticImports(rows=ctx.rows()) {
+    const recent=recentMailAppointments(rows);
+    const keys=[...new Set(recent.map(row=>row.fields.intakeKey))].sort();
+    const signature=keys.join('|');
+    if(autoPending===signature && signature || signature===autoSignature && Date.now()-autoChecked<120000) return;
+    const serial=++autoSerial, epoch=ctx.epoch();
+    autoPending=signature;
+    // Do not mislabel a manual acceptance while its exact key is being checked.
+    verifiedAutoKeys=new Set([...verifiedAutoKeys].filter(key=>keys.includes(key)));
+    try {
+      const reviewed=await reviewedMailKeys(keys);
+      if(epoch!==ctx.epoch() || serial!==autoSerial)return;
+      verifiedAutoKeys=new Set(automaticMailAppointments(recent,reviewed).map(row=>row.fields.intakeKey));
+      autoSignature=signature;autoChecked=Date.now();
+    } catch {
+      if(epoch!==ctx.epoch() || serial!==autoSerial)return;
+      verifiedAutoKeys=new Set();autoSignature='';autoChecked=0;
+    } finally {
+      if(epoch===ctx.epoch() && serial===autoSerial){autoPending='';refreshView();}
+    }
+  }
   let lastLoad = 0;
   let pendingLoad = null;
   let listBusy = false;
@@ -32,7 +55,7 @@ export function makeDaily(ctx, getAccounts) {
   const activeLists = () => ctx.rows().filter(row => sectionOf(row) === 'Einkaufen' && isActive(row));
   const currentList = () => activeLists().find(row => row.id === state.listId) ?? activeLists()[0];
   const refreshView = () => { if (['Terminprüfung','Übersicht','Tagesbrief','Entscheidungen'].includes(ctx.view())) ctx.render(); };
-  function reset() { lastLoad = 0; pendingLoad = null; listBusy = false; reviewing = false; Object.assign(state, initial()); }
+  function reset() { ++autoSerial;verifiedAutoKeys=new Set();autoSignature='';autoPending='';autoChecked=0;lastLoad = 0; pendingLoad = null; listBusy = false; reviewing = false; Object.assign(state, initial()); }
   function load(force = false) {
     if (pendingLoad) return pendingLoad;
     if (!force && Date.now() - lastLoad < 120000) return Promise.resolve();
@@ -796,5 +819,5 @@ export function makeDaily(ctx, getAccounts) {
       ctx.notify(enabled ? 'Mailprüfung aktiviert.' : 'Mailprüfung pausiert.');
     });
   }
-  return { state, activeSuggestions, reset, load, reviewSuggestion, click, submitPage, changeList };
+  return { state, activeSuggestions, automaticImports, refreshAutomaticImports, reset, load, reviewSuggestion, click, submitPage, changeList };
 }

@@ -1,5 +1,5 @@
 import { detectAppointments } from './appointment-intake.js';
-import { incomingMailPage, messageDetail } from './providers.js';
+import { incomingMailPage, listCalendar, messageDetail } from './providers.js';
 import { recordFollowupSignals } from './followup-intake.js';
 import { recordMailActions } from './mail-action-intake.js';
 
@@ -43,18 +43,61 @@ export function appointmentReviewReason(candidate, entries) {
   return '';
 }
 
+// Only an otherwise automatic, definitive mail needs this read. A matching
+// connected-calendar appointment or overlapping busy interval requires review.
+// A provider error must never be treated as an empty calendar.
+export function externalAppointmentReviewReason(candidate, events) {
+  const title=canonicalTitle(candidate.title), possible=slot(candidate.date,candidate.time,candidate.endTime);
+  for(const e of events){
+    if(e.allDay || !clock.test(e.time || '')) continue;
+    if(e.date===candidate.date && title && canonicalTitle(e.title)===title) return 'Möglicher bereits vorhandener Termin im verbundenen Kalender';
+    if(e.busy===false)continue;
+    const existing=slot(e.date,e.time,e.endTime,e.timeEndDate);
+    if(possible && existing && (existing.from===possible.from ||
+      (existing.from<possible.from?existing.through>possible.from:possible.through>existing.from)))
+      return 'Mögliche Überschneidung im verbundenen Kalender';
+  }
+  return '';
+}
+export async function guardAutomaticMail(candidate, calendarForDay) {
+  if(!candidate.automatic)return candidate;
+  let reason='';
+  try {
+    const events=await calendarForDay(candidate.date);
+    if(!Array.isArray(events))throw new Error('Kalender unvollständig');
+    reason=externalAppointmentReviewReason(candidate,events);
+  }catch{reason='Verbundener Kalender nicht vollständig prüfbar';}
+  return reason?{...candidate,automatic:false,reviewReason:reason}:candidate;
+}
+function calendarChecker(service,loadLink,user) {
+  const cache=new Map();
+  return date=>{
+    if(cache.has(date))return cache.get(date);
+    if(cache.size>=12)return Promise.reject(new Error('Kalenderprüfung begrenzt'));
+    const promise=Promise.all(['microsoft','google'].map(async provider=>{
+      const status=finish(await service.rpc('lifecase_connection_vault',{p_action:'status',p_owner:user,p_provider:provider}));
+      if(!status?.connected)return [];
+      const link=await loadLink(user,provider);
+      return listCalendar(provider,link.tokens.access,date,date);
+    })).then(parts=>parts.flat());
+    cache.set(date,promise);
+    return promise;
+  };
+}
+
 // Live intake RPC now checks conflicts and writes suggestions in the same transaction.
 // Avoid a second calendar read here; exported pure matcher remains available to tests.
 
 export async function pollRules(service, loadLink, owner = '') {
-  const base = service.from('lifecase_mail_rules').select('user_id,enabled_at').eq('enabled', true).order('user_id');
+  const base = service.from('lifecase_mail_rules').select('user_id,enabled_at,automatic').eq('enabled', true).order('user_id');
   const rules = finish(await (owner ? base.eq('user_id', owner) : base.limit(30)));
   let checked = 0;
   let saved = 0;
   let suggested = 0;
   let failed = 0;
   for (const rule of rules) {
-    const results = await Promise.all(['microsoft', 'google'].map(provider => pollProvider(service, loadLink, rule, provider)));
+    const calendarForDay=calendarChecker(service,loadLink,rule.user_id);
+    const results = await Promise.all(['microsoft', 'google'].map(provider => pollProvider(service, loadLink, rule, provider,calendarForDay)));
     for (const result of results) {
       if (!result) continue;
       checked += result.checked;
@@ -94,7 +137,7 @@ export async function visitMailWindow(window, list, consume, now = Date.now) {
   return 'partial';
 }
 
-async function pollProvider(service, loadLink, rule, provider) {
+async function pollProvider(service, loadLink, rule, provider,calendarForDay) {
   const user = rule.user_id;
   const summary = { user_id:user, provider, checked_at:new Date().toISOString(), status:'ok', checked:0, saved:0, suggested:0 };
   const connected = finish(await service.rpc('lifecase_connection_vault', {p_action:'status',p_owner:user,p_provider:provider}));
@@ -126,7 +169,8 @@ async function pollProvider(service, loadLink, rule, provider) {
             await recordFollowupSignals(service,{owner:user,provider,account:link.account,fingerprint,mail});
             await recordMailActions(service,{owner:user,provider,fingerprint,mail});
             const candidates=detectAppointments({subject:mail.subject,body:mail.text,reference:received});
-            const relevant=candidates.filter(c=>c.date>=swissDay.format(new Date()));
+            const future=candidates.filter(c=>c.date>=swissDay.format(new Date()));
+            const relevant=rule.automatic===false ? future : await Promise.all(future.map(c=>guardAutomaticMail(c,calendarForDay)));
             const result=finish(await service.rpc('lifecase_store_mail_intake',{p_owner:user,p_provider:provider,p_fingerprint:fingerprint,p_candidates:relevant}));
             summary.checked++; summary.saved+=result.saved; summary.suggested+=result.suggested;
           }));

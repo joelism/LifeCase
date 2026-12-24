@@ -239,7 +239,7 @@ function mainView(sleep) {
   if (state.view === 'Übersicht') {
     const partial = briefingCalendarIncomplete({ connected: connected.state, lastSync, error: state.error });
     const snapshot = !state.loading && lastSync > 0 ?
-      briefingSnapshot(state.rows, connected.state.events, daily.activeSuggestions().length) : null;
+      briefingSnapshot(state.rows, connected.state.events, daily.activeSuggestions().length, new Date(),daily.automaticImports()) : null;
     return dashboard(state.rows, state.loading, connected.state, {
       name: profileName(state.session?.user), suggestions: daily.activeSuggestions().length, mailActions:mailActions.summary(), commitments:followups.summary(),
       tomorrow: homeTomorrowInsight(state.rows, { calendarIncomplete: partial }),
@@ -252,7 +252,7 @@ function mainView(sleep) {
     const suggestions = daily.activeSuggestions().length;
     const ready = !state.loading && lastSync > 0;
     const partial = briefingCalendarIncomplete({ connected: connected.state, lastSync, error: state.error });
-    const snapshot = ready ? briefingSnapshot(state.rows, connected.state.events, suggestions) : null;
+    const snapshot = ready ? briefingSnapshot(state.rows, connected.state.events, suggestions,new Date(),daily.automaticImports()) : null;
     // Do not ask AI to summarize incomplete calendars. Local observations remain useful.
     if (snapshot && !partial) queueMicrotask(() => { if (state.verified && state.view === 'Tagesbrief') briefing.refresh(snapshot); });
     return dailyDetails(state.rows, state.loading, connected.state, {
@@ -336,6 +336,7 @@ async function sync(showNotice = false) {
     const [newRows, newFiles] = await Promise.all([records(), files()]);
     if (epoch !== state.epoch || revision !== syncVersion) return;
     state.rows = newRows;
+    daily.refreshAutomaticImports(newRows);
     state.files = newFiles;
     state.error = '';
     lastSync = Date.now();

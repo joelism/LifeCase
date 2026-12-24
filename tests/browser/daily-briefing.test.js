@@ -30,10 +30,16 @@ const rows=[
   mk(6,'Dokument DEMO',{validUntil:'2026-12-23'},'Rezepte'),
   mk(7,'Morgen DEMO',{date:tomorrow,time:'08:30',kind:'Schicht',endTime:'12:30'}),
 ];
-async function fixture(t, partial=false) {
+async function fixture(t, partial=false, autoMail=false) {
   const context=await browser.newContext({viewport:{width:390,height:844},timezoneId:'Europe/Zurich',serviceWorkers:'block'});
   t.after(()=>context.close());
-  const AI=[],errors=[],writes=[];
+  const AI=[],errors=[],writes=[],reviewRequests=[];
+  const autoKey='mail:microsoft:'+'a'.repeat(64)+':2027-02-25:14:00';
+  const manualKey='mail:microsoft:'+'b'.repeat(64)+':2027-02-25:15:00';
+  const fixtureRows=autoMail?[...rows,
+    {...mk(8,'Automatischer Termin DEMO',{date:'2027-02-25',time:'14:00',intakeKey:autoKey,intakeSource:'microsoft'}),created_at:'2026-12-24T08:00:00Z'},
+    {...mk(9,'Manuell bestätigter Termin DEMO',{date:'2027-02-25',time:'15:00',intakeKey:manualKey,intakeSource:'microsoft'}),created_at:'2026-12-24T08:10:00Z'}
+  ]:rows;
   const user={id:userId,email:account,role:'authenticated',aud:'authenticated',user_metadata:{},app_metadata:{}};
   const payload=Buffer.from(JSON.stringify({sub:userId,aal:'aal2',exp:Math.round(Date.now()/1000)+3600})).toString('base64url');
   const session={access_token:'eyJhbGciOiJub25lIn0.'+payload+'.fixture',refresh_token:'fixture-refresh',
@@ -53,7 +59,13 @@ async function fixture(t, partial=false) {
     if (url.pathname==='/rest/v1/lifecase_records') {
       if (req.method()!=='GET') { writes.push(req.method()); return json(route,[],400); }
       const id=url.searchParams.get('id');
-      return json(route,id?rows.find(row=>'eq.'+row.id===id):rows);
+      return json(route,id?fixtureRows.find(row=>'eq.'+row.id===id):fixtureRows);
+    }
+    if (url.pathname.endsWith('/lifecase_appointment_suggestions') && url.searchParams.has('intake_key')) {
+      reviewRequests.push(url.searchParams.get('intake_key'));
+      assert.equal(url.searchParams.get('select'),'intake_key');
+      assert.match(url.searchParams.get('intake_key'),/mail:microsoft/);
+      return json(route,autoMail?[{intake_key:manualKey}]:[]);
     }
     if (url.pathname.endsWith('/lifecase_appointment_suggestions')) return json(route,[{
       id:'40000000-0000-4000-8000-000000000001',provider:'microsoft',intake_key:'briefing-fixture',
@@ -82,7 +94,7 @@ async function fixture(t, partial=false) {
   await page.locator('#login-form [name=email]').fill(account);
   await page.locator('#login-form [name=password]').fill('fixture-only-password');
   await page.locator('#login-form [type=submit]').click();
-  return {page,AI,errors,writes};
+  return {page,AI,errors,writes,reviewRequests};
 }
 
 test('mobile home shows actionable day priorities instantly; the full briefing links to saved records and sends only aggregate facts to on-demand AI',async t=>{
@@ -122,4 +134,21 @@ test('mobile partial calendar shows known local appointment without asserting co
   assert.deepEqual(AI,[]);
   assert.deepEqual(writes,[]);
   assert.deepEqual(errors,[]);
+});
+
+test('mobile Home and full Tagesbrief announce actual automatically imported mail appointments without marking a manually accepted one',async t=>{
+  const {page,AI,writes,reviewRequests}=await fixture(t,false,true);
+  const home=page.locator('.home-brief');
+  await home.getByText(/1 Termin automatisch eingetragen: Automatischer Termin DEMO/).waitFor();
+  assert.equal(await home.getByText(/Manuell bestätigter Termin DEMO/).count(),0);
+  assert.ok(reviewRequests.length>0);
+  await home.getByRole('button',{name:'Tagesbrief öffnen',exact:true}).click();
+  const section=page.locator('.daily-briefing .briefing-auto-mail');
+  await section.getByText('Automatisch eingetragen (letzte 24 Std.)').waitFor();
+  await section.getByText('Automatischer Termin DEMO').waitFor();
+  assert.equal(await section.getByText('Manuell bestätigter Termin DEMO').count(),0);
+  await section.getByText('Automatischer Termin DEMO').click();
+  await page.getByRole('dialog').getByText('Automatischer Termin DEMO',{exact:true}).first().waitFor();
+  assert.deepEqual(writes,[]);
+  assert.doesNotMatch(JSON.stringify(AI),/Automatischer Termin DEMO|Manuell bestätigter Termin DEMO|mail:microsoft/);
 });

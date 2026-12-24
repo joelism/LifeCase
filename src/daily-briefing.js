@@ -104,12 +104,15 @@ function localBriefing(rows, agenda, day, through, now) {
     expiringCount: documents.filter(item => item.date >= day).length };
 }
 
-export function briefingSnapshot(rows, events, suggestions = 0, now = new Date()) {
+export function briefingSnapshot(rows, events, suggestions = 0, now = new Date(), automaticRows = []) {
   const day = today(now);
   const through = shiftDate(day, 1);
   const agenda = displayedAgenda(rows, events).filter(item => item.state === 'Offen');
   const grouped = groupWorkdays(agenda);
   const local = localBriefing(rows, agenda, day, through, now);
+  // These named entries remain local; the AI briefing receives facts only.
+  local.automaticMail=automaticRows.map(row=>({title:titleText(nameOf(row),'Termin'),target:recordTarget(row),
+    label:[showDate(value(row,'date')),value(row,'time')?value(row,'time')+' Uhr':'',providers[value(row,'intakeSource')]?.title].filter(Boolean).join(' · ')}));
   const days = [day, through].map(date => {
     const items = grouped.filter(item => item.date === date);
     const scheduled = items.filter(item => isAppointment(item) || item.kind === 'Schicht');
@@ -166,7 +169,9 @@ function localDetails(snapshot, partial) {
     '<p>' + jump('Alle fälligen Aufgaben ansehen', 'view', 'Meine Woche') + '</p>' : '';
   const moreDocuments = local.expiredCount + local.expiringCount > local.documents.length ?
     '<p>' + jump('Arztzeugnisse', 'view', 'Arztzeugnisse') + ' · ' + jump('Rezepte', 'view', 'Rezepte') + '</p>' : '';
-  return schedule + tasks + moreTasks + documents + moreDocuments + undated +
+  const automatic=local.automaticMail?.length?'<div class="briefing-auto-mail"><p><strong>Automatisch eingetragen (letzte 24 Std.)</strong></p>'+
+    local.automaticMail.map(item=>'<p>'+esc(item.label)+' · '+jump(item.title,...item.target)+'</p>').join('')+'</div>':'';
+  return automatic + schedule + tasks + moreTasks + documents + moreDocuments + undated +
     (partial ? '<p class="muted">Der Kalender ist noch nicht vollständig geladen. Angezeigt werden nur bekannte Einträge.</p>' : '');
 }
 
@@ -198,9 +203,12 @@ export function homeBriefing(snapshot, partial = false) {
     local.documents[0] && sentence('Dokument', local.documents[0]),
     local.tomorrowFirst && sentence('Morgen', local.tomorrowFirst),
   ].filter(Boolean).map(line => '<p>' + esc(line) + '</p>').join('') : '';
+  const automatic=local?.automaticMail?.length?'<p class="briefing-alerts">'+esc(local.automaticMail.length===1?
+    '1 Termin automatisch eingetragen: '+local.automaticMail[0].title+' · '+local.automaticMail[0].label:
+    local.automaticMail.length+' Termine automatisch eingetragen (letzte 24 Std.)')+'</p>':'';
   return '<section class="panel daily-briefing" aria-labelledby="home-briefing-title"><div class="panel-head"><h2 id="home-briefing-title">' +
     icon('sun', 19) + 'Dein Tagesbrief</h2></div><div class="panel-body"><p>' + esc(today) + '</p>' +
-    highlights + (attention ? '<p class="briefing-alerts">' + esc(attention) + '</p>' : '') +
+    automatic + highlights + (attention ? '<p class="briefing-alerts">' + esc(attention) + '</p>' : '') +
     (partial ? '<p class="muted">Der Kalender ist noch nicht vollständig geladen.</p>' : '') +
     '<div class="actions">' + button('Tagesbrief öffnen', 'view', 'Tagesbrief', 'arrow') + '</div></div></section>';
 }

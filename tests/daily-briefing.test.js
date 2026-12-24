@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { automaticMailAppointments,recentMailAppointments } from '../src/decision-inbox-model.js';
 import { briefingCalendarIncomplete, briefingSnapshot, homeBriefing, makeDailyBriefing } from '../src/daily-briefing.js';
 
 const row = (id, fields, section = 'Kalender', archived_at = null) => ({ id, section, archived_at,
@@ -138,4 +139,23 @@ test('explicit nonblocking Outlook entries remain calendar context but do not be
   assert.equal(freeOnly.local.todayAppointment,null);
   assert.equal(freeOnly.facts.days[0].appointments,0);
   assert.equal(freeOnly.options.prepare,undefined);
+});
+
+test('recent automatic mail appointments are locally reported, manual accepted proposals and previous-day-old records are not mislabelled',()=>{
+  const key=(hash)=>'mail:microsoft:'+hash.repeat(64)+':2027-02-25:14:00';
+  const mail=(id,hash,created)=>({...row(id,{date:'2027-02-25',time:'14:00',intakeSource:'microsoft',intakeKey:key(hash)}),created_at:created});
+  const auto=mail('AUTO DEMO','a','2026-12-23T20:00:00Z'),manual=mail('MANUAL DEMO','b','2026-12-24T09:00:00Z');
+  const older=mail('OLD DEMO','c','2026-12-23T09:00:00Z');
+  const records=[auto,manual,older,row('ordinary',{date:day,time:'15:00'})];
+  assert.deepEqual(recentMailAppointments(records,now).map(x=>x.id),[manual.id,auto.id]);
+  assert.deepEqual(automaticMailAppointments(records,null,now),[]);
+  const matches=automaticMailAppointments(records,new Set([manual.fields.intakeKey]),now);
+  assert.deepEqual(matches.map(x=>x.id),[auto.id]);
+  const snap=briefingSnapshot(records,[],1,now,matches);
+  assert.match(homeBriefing(snap),/1 Termin automatisch eingetragen: AUTO DEMO/);
+  const full=makeDailyBriefing({}).view(snap);
+  assert.match(full,/Automatisch eingetragen \(letzte 24 Std.\)/);
+  assert.match(full,/data-open="AUTO DEMO"/);
+  assert.doesNotMatch(full,/MANUAL DEMO|OLD DEMO/);
+  assert.doesNotMatch(JSON.stringify(snap.facts),/AUTO DEMO|MANUAL DEMO|mail:microsoft/);
 });

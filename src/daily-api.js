@@ -12,6 +12,15 @@ export async function dailyData() {
   ]);
   return { rules: get(rules) ?? { enabled: false, automatic: true }, runs: get(runs), suggestions: activeMailSuggestions(get(suggestions),today()) };
 }
+// Read only the exact intake keys from the current owner's recent records.
+export async function reviewedMailKeys(keys) {
+  const found=new Set();
+  for(let i=0;i<keys.length;i+=20) {
+    const rows=get(await db.from('lifecase_appointment_suggestions').select('intake_key').in('intake_key',keys.slice(i,i+20)));
+    for(const row of rows) if(typeof row.intake_key==='string') found.add(row.intake_key);
+  }
+  return found;
+}
 export async function setDailyRules(rules) {
   const result = get(await db.from('lifecase_mail_rules').upsert({ enabled: rules.enabled, automatic: rules.automatic })
     .select('enabled,automatic').single());
