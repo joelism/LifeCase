@@ -16,7 +16,9 @@ const clockText = value => typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5
 const calendarDate = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
   Number.isFinite(Date.parse(value + 'T00:00:00Z')) && new Date(value + 'T00:00:00Z').toISOString().slice(0, 10) === value;
 const titleText = (value, fallback) => String(value || '').trim().replace(/\s+/g, ' ').slice(0, 160) || fallback;
-const isAppointment = item => appointmentKinds.has(item.kind) && !item.external?.lifeCasePause;
+// A provider entry explicitly marked free stays in the timeline, but is not
+// an appointment obligation to prioritise, count or suggest preparing.
+const isAppointment = item => appointmentKinds.has(item.kind) && !item.external?.lifeCasePause && item.external?.busy !== false;
 const nextAppointment = item => isAppointment(item) && !item.external?.allDay;
 const scheduleTitle = item => titleText(item.external?.title || (item.row ? calendarRecordTitle(item.row) : ''),
   item.kind === 'Schicht' ? 'Arbeitsschicht' : 'Termin ohne Titel');

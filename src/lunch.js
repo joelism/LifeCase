@@ -1,4 +1,4 @@
-import { CH_ZONE, shiftDate, today } from './model.js';
+import { CH_ZONE, shiftDate, today, value } from './model.js';
 import { readDates } from '../supabase/functions/lifecase-connect/appointment-intake.js';
 
 const duringLunch = { start: 12 * 60, end: 14 * 60 };
@@ -42,9 +42,46 @@ function availability(entries, day, now) {
   return { windows, blocks, pauses, current };
 }
 
+// Recognise the actual interval between adjacent local working segments without
+// calling it a confirmed lunch. Multiple jobs/unknown workplaces and personal
+// appointments in that gap mean it may not really be free. Still avoid inventing
+// an additional lunch block inside either recorded shift.
+export function workdayGaps(entries, day) {
+  const items = entries.flatMap(item => item.shifts?.length ? item.shifts : [item]);
+  const shifts = items.filter(item => item.state === 'Offen' && item.kind === 'Schicht' && item.row &&
+    item.date === day && (!item.endDate || item.endDate === day) && valid(item.time) && valid(item.endTime) &&
+    item.endTime > item.time).sort((a, b) => a.time.localeCompare(b.time));
+  // Merge overlaps before finding gaps so a third shift cannot make a false gap.
+  const ranges = [];
+  const workplace = item => String(value(item.row, 'location') || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase('de-CH');
+  for (const shift of shifts) {
+    const start=mins(shift.time),end=mins(shift.endTime),last=ranges.at(-1);
+    if (last && start <= last.end) {
+      if (end > last.end) { last.end=end; last.endShift=shift; }
+    } else ranges.push({start,end,startShift:shift,endShift:shift});
+  }
+  const gaps=[];
+  for (let i=1;i<ranges.length;i++) {
+    const previous=ranges[i-1],next=ranges[i],start=previous.end,end=next.start;
+    if (start<690 || end>870 || end-start<30 || end-start>120) continue;
+    // Also account for overnight shifts spanning this window, which are not in
+    // the same-day ranges, and explicit existing pause records.
+    const overlapping=items.filter(item=>item.state==='Offen'&&item.external?.busy!==false&&
+      (item.kind==='Schicht'||item.kind==='Pause'||item.external?.lifeCasePause||busyKinds.has(item.kind)))
+      .some(item=>{const interval=span(item,day);return interval&&interval.start<end&&interval.end>start&&
+        (item.kind==='Schicht'||item.kind==='Pause'||item.external?.lifeCasePause);});
+    if (overlapping) continue;
+    const before=workplace(previous.endShift),after=workplace(next.startShift);
+    const busy=items.some(item=>{if(item.state!=='Offen'||item.external?.busy===false||!busyKinds.has(item.kind))return false;
+      const interval=span(item,day);return interval&&interval.start<end&&interval.end>start;});
+    gaps.push({date:day,time:timeOf(start),endTime:timeOf(end),samePlace:!!before&&before===after,busy});
+  }
+  return gaps;
+}
+
 export function findLunchSlot(entries, day, { duration = 45, after = '', now = new Date() } = {}) {
   const { windows, blocks, pauses, current } = availability(entries, day, now);
-  if (day < current || !Number.isInteger(duration) || duration < 15 || duration > 120 || pauses.length) return null;
+  if (day < current || !Number.isInteger(duration) || duration < 15 || duration > 120 || pauses.length || workdayGaps(entries, day).length) return null;
   for (const window of windows) {
     let cursor = Math.max(window.start, valid(after) ? mins(after) : 0);
     for (const block of blocks) {
@@ -64,7 +101,7 @@ export function findLunchSlot(entries, day, { duration = 45, after = '', now = n
 
 export function lunchSlotIsFree(entries, slot, now = new Date()) {
   const { windows, blocks, pauses, current } = availability(entries, slot.date, now);
-  if (slot.date < current || pauses.length || !valid(slot.time) || !valid(slot.endTime)) return false;
+  if (slot.date < current || pauses.length || workdayGaps(entries, slot.date).length || !valid(slot.time) || !valid(slot.endTime)) return false;
   const start = mins(slot.time);
   const end = mins(slot.endTime);
   return end > start && windows.some(window => start >= window.start && end <= window.end) &&
@@ -78,4 +115,25 @@ export function lunchRequest(text, now = new Date()) {
   const day = today(now);
   const offset = /\b(?:übermorgen|ubermorgen)\b/i.test(text) ? 2 : /\bmorgen\b/i.test(text) ? 1 : 0;
   return { date: dates[0]?.date || shiftDate(day, offset), duration: duration ? Number(duration[1]) : 45 };
+}
+
+// Only unambiguous imperative lunch-planning phrases bypass the model. A
+// narrow grammar keeps information requests, compound instructions, and
+// unsupported times out of a calendar proposal.
+export function directLunchRequest(text, now = new Date()) {
+  const raw=String(text??'').trim();
+  if(!/^(?:bitte\s+)?(?:plan(?:e)?|find(?:e)?|such(?:e)?)\b/iu.test(raw)||
+    !/\bmittagspause\b/iu.test(raw)||/[?]/u.test(raw)||
+    /\b(?:heraus|raus|ob|wann|wie|warum|weshalb|wieso)\b/iu.test(raw))return null;
+  const dates=readDates(raw,now);
+  let rest=raw;
+  for(const date of [...dates].reverse())rest=rest.slice(0,date.index)+' '+rest.slice(date.index+date.length);
+  const days=rest.match(/\b(?:heute|morgen|übermorgen|ubermorgen)\b/giu)||[];
+  const durations=rest.match(/\b\d{1,3}\s*(?:min(?:uten)?|minutes)\b/giu)||[];
+  rest=rest.replace(/\b\d{1,3}\s*(?:min(?:uten)?|minutes)\b/giu,' ')
+    .replace(/\b(?:bitte|plan(?:e)?|find(?:e)?|such(?:e)?|mir|meine|eine|die|mittagspause|heute|morgen|übermorgen|ubermorgen|am|für|von|mit)\b/giu,' ')
+    .replace(/[\s.!]+/gu,'');
+  if(rest||dates.length+days.length>1||durations.length>1)return {status:'clarify'};
+  const request=lunchRequest(raw,now);
+  return request.date<today(now)?{status:'clarify'}:{status:'ready',...request};
 }

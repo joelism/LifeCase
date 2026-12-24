@@ -15,7 +15,7 @@ import { calendarDayEntries, uniqueSwissInstant } from './calendar-conflicts.js'
 import { timedPushStatus } from './push.js';
 import { editRecord, errorAt, openDialog } from './editor.js';
 import { icon } from './icons.js';
-import { findLunchSlot, lunchRequest, lunchSlotIsFree } from './lunch.js';
+import { findLunchSlot, lunchRequest, lunchSlotIsFree, workdayGaps, directLunchRequest } from './lunch.js';
 import { lunchLabel, shiftWorkdays } from './workday.js';
 import { dateOf, nameOf, sectionOf, shiftDate, showDate, sha256, today, value } from './model.js';
 import { readSleepReply } from './sleep-plan.js';
@@ -124,6 +124,17 @@ export function makeAssistant(ctx, currentAccounts) {
       return;
     }
     if (result.incomplete) throw userError('Ein Kalender ist gerade nicht erreichbar. Versuche die Prüfung erneut.');
+    const gaps = workdayGaps(result.entries, request.date);
+    if (gaps.length) {
+      proposal = null;
+      const times = gaps.map(gap => gap.time + '–' + gap.endTime).join(', ');
+      add('assistant', 'Zwischen deinen Schichten am ' + showDate(request.date) + ' liegt diese Lücke: ' + times +
+        '. Sie ist nicht ausdrücklich als Mittagspause eingetragen.' +
+        (gaps.some(gap=>gap.busy) ? ' In der Lücke ist bereits ein Termin eingetragen.' : '') +
+        (gaps.some(gap=>!gap.samePlace) ? ' Prüfe auch die Wege zwischen den Arbeitsorten.' : '') +
+        ' Ich schlage keine zusätzliche Pause innerhalb deiner Schicht vor.');
+      return;
+    }
     const slot = findLunchSlot(result.entries, request.date, { duration: request.duration, after });
     if (!slot) {
       proposal = null;
@@ -843,6 +854,17 @@ export function makeAssistant(ctx, currentAccounts) {
         add('user', text);
         if (uncertainInput(text)) { add('assistant', 'Bitte bestätige einen eindeutigen Zeitpunkt für die Erinnerung. Ich habe nichts gespeichert.'); draw(); return; }
         return run(epoch => reviewReminder(interpretTask(text), epoch), text);
+      }
+      const directLunch=directLunchRequest(text);
+      if(directLunch) {
+        workspace.clear();field.value='';pendingMessage='';
+        agendaDay='';agendaEntries=[];showOtherMailQuestions=false;
+        pendingReminder=null;pendingCase=null;pendingAppointment=null;proposal=null;draft=null;target='';
+        add('user',text);
+        if(directLunch.status==='clarify') {
+          add('assistant','Bitte nenne einen eindeutigen Tag und die gewünschte Dauer der Mittagspause. Ich habe nichts gespeichert.');draw();return;
+        }
+        return run(epoch=>suggestLunch(directLunch,epoch),text);
       }
       pendingReminder = null;
       const localRequest=localContextRequest(text,new Date(),lastAgendaDate);
