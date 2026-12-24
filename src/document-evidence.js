@@ -22,7 +22,7 @@ export function sourceForDossier(rows, files, dossier) {
   const included = new Set([dossier.id, ...direct.map(row=>row.id)]);
   // Docs directly attached to a already linked record are eligible; never follow links into another dossier.
   for (const r of direct) for (const id of linksOf(r)) {
-    if (rows.some(row=>row.id===id && isActive(row) && sectionOf(row)==='Beweismittel')) included.add(id);
+    if (rows.some(row=>row.id===id && isActive(row) && ['Beweismittel','Arztzeugnisse','Rezepte'].includes(sectionOf(row)))) included.add(id);
   }
   return evidenceSources(rows,files,included);
 }
