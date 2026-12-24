@@ -7,6 +7,7 @@ import { archive, records, saveIntakeRecord, saveRecord, message, userError } fr
 import { connection } from './connections-api.js';
 import { appointmentDayQuestion, calendarRecordTitle, duplicateAppointment, interpretAppointment, interpretQuickAppointment, interpretTask, interpretWorkShift } from './calendar-assistant.js';
 import { displayedAgenda, expandEvents, providers } from './connected-model.js';
+import { calendarDayEntries } from './calendar-conflicts.js';
 import { editRecord, errorAt, openDialog } from './editor.js';
 import { icon } from './icons.js';
 import { findLunchSlot, lunchRequest, lunchSlotIsFree } from './lunch.js';
@@ -461,11 +462,14 @@ export function makeAssistant(ctx, currentAccounts) {
   async function showAgenda(date, epoch) {
     const [result, mailOk] = await Promise.all([agendaFor(date), ctx.refreshMailSuggestions()]);
     if (epoch !== ctx.epoch()) return;
-    const entries = result.entries.filter(item => item.date === date && item.state === 'Offen');
+    const entries = calendarDayEntries(result.entries.filter(item => item.state === 'Offen'), date);
     const lines = entries.slice(0, 8).map(item => {
       const source = item.external ? providers[item.external.provider]?.calendar ?? 'Verbundener Kalender' :
         item.kind === 'Schicht' ? 'Schicht in LifeCase' : item.kind;
-      return (item.time ? item.time + (item.endTime ? ' bis ' + item.endTime : '') + ' · ' : '') +
+      const timing = item.continuation ? 'Seit ' + showDate(item.continuation.fromDate) + ', ' + item.continuation.fromTime +
+        (item.continuation.until ? ' bis ' + item.continuation.until : '') :
+        item.time ? item.time + (item.endTime ? ' bis ' + item.endTime : '') : '';
+      return (timing ? timing + ' · ' : '') +
         (item.external?.title ?? calendarRecordTitle(item.row)) + ' (' + source + ')' +
         (item.spacing ? ' · ' + item.spacing : '');
     });
@@ -477,7 +481,7 @@ export function makeAssistant(ctx, currentAccounts) {
       (entries.length ? 'Im Kalender und Arbeitsplan:\n' : 'Keine Kalendereinträge gefunden.\n') + lines.join('\n'),
       '', '', 'LifeCase hat den Tagesplan für ' + date + ' angezeigt.');
     // Only the app displays personal proposal data. It is not added to the model transcript.
-    agendaEntries = entries;
+    agendaEntries = result.entries.filter(item => item.state === 'Offen');
   }
   function mailQuestions() {
     if (busy || pendingCase || pendingAppointment || proposal || draft) return [];
