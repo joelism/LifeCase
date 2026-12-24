@@ -1,5 +1,6 @@
 import { displayedAgenda, providers } from './connected-model.js';
 import { calendarRecordTitle } from './calendar-assistant.js';
+import { calendarOverlap } from './calendar-conflicts.js';
 import { isActive, nameOf, sectionOf } from './model.js';
 
 const isClock = x => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(x ?? '');
@@ -8,7 +9,7 @@ const eventKinds = new Set(['Termin', 'Gespräch', 'Arztbesuch']);
 const blockingKinds = new Set([...eventKinds, 'Schicht', 'Pause']);
 const generic = new Set(['termin', 'gesprach', 'besprechung', 'meeting', 'einladung', 'erinnerung', 'arzt', 'termin aus dokument']);
 const eventName = e => e.external ? e.external.title : calendarRecordTitle(e.row);
-const eventId = e => e.external ? 'external:' + e.external.provider + ':' + e.external.id + ':' + e.date : 'record:' + e.row.id;
+const eventId = e => e.external ? 'external:' + e.external.provider + ':' + e.external.id + ':' + (e.external.originalDate || e.date) : 'record:' + e.row.id;
 const sourceFor = e => e.external ? providers[e.external.provider]?.calendar || 'Verbundener Kalender' :
   e.kind === 'Schicht' ? 'Arbeitsplan / LifeCase' : 'LifeCase-Kalender';
 const canonical = s => String(s ?? '').normalize('NFKD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase('de-CH')
@@ -56,19 +57,11 @@ export function mailEventMatch(event,item) {
       similarGeneric ? 'Ähnlicher Arzttermin' : serverHint ? 'Mögliche Änderung laut Mailprüfung' : 'Gleicher Titel',
     changed:!exactMailEvent(event,details)};
 }
-const eventData = e => ({...e, key:eventId(e), title:eventName(e), source:sourceFor(e)});
+const eventData = e => ({...e, key:eventId(e), title:eventName(e), source:sourceFor(e),
+  date:e.external?.originalDate || e.date, time:e.external?.originalTime ?? e.time});
 
-function interval(e) {
-  if (!isDate(e.date) || !isClock(e.time)) return null;
-  const start = e.date + 'T' + e.time;
-  const end = isClock(e.endTime) ? (isDate(e.endDate) ? e.endDate : e.date) + 'T' + e.endTime : '';
-  return {start, end:end > start ? end : ''};
-}
 export function possibleDecisionConflict(a,b) {
-  const x=interval(a), y=interval(b);
-  if (!x || !y) return false;
-  if (x.start === y.start) return true;
-  return x.start < y.start ? Boolean(x.end && x.end > y.start) : Boolean(y.end && y.end > x.start);
+  return calendarOverlap(a,b);
 }
 export function exactMailEvent(a,b) {
   return a.date === b.date && isClock(a.time) && a.time === b.time;
@@ -76,7 +69,8 @@ export function exactMailEvent(a,b) {
 
 export function buildDecisionInbox({ rows = [], external = [], suggestions = [], today } = {}) {
   const agenda = [...new Map(displayedAgenda(rows, external).filter(e => e.state === 'Offen' &&
-    blockingKinds.has(e.kind) && isDate(e.date)).map(e => [eventId(e),eventData(e)])).values()];
+    blockingKinds.has(e.kind) && isDate(e.date)).map(e => [eventId(e),eventData(e)])).values()]
+    .sort((a,b)=>(a.date + (a.time || '00:00')).localeCompare(b.date + (b.time || '00:00')));
   const mail = suggestions.filter(item => item?.id && item.details?.title && isDate(item.details.date)).map(item => {
     const d = item.details;
     const proposal = {date:d.date,time:d.time,endTime:d.endTime,endDate:d.endDate};
