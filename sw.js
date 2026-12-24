@@ -1,6 +1,6 @@
 const PREFIX = 'lifecase-shell-';
-const CACHE = 'lifecase-shell-ee008093b117bd0b';
-const SHELL = ["./","./index.html","./manifest.webmanifest","./icon-192.png","./icon-512.png","./app.js?v=ee008093b117bd0b","./styles.css?v=ee008093b117bd0b","./site-assets/appointment-intake-C9VZiNck.js","./site-assets/document-evidence-CdekmY1k.js","./site-assets/document-evidence-DU9ztaE5.js","./site-assets/document-pdf-C-LmJn5b.js","./site-assets/document-question-BbBnF5YR.js","./site-assets/document-question-CAqsNsZa.js","./site-assets/health-worker-BG6KKC8a.js","./site-assets/html2canvas-saIJPa4Z.js","./site-assets/index.es-CUAmcuPQ.js","./site-assets/mail-file-Ewgt1tkQ.js","./site-assets/model-CVLTSnae.js","./site-assets/ocr-ilgcLB0F.js","./site-assets/pdf-23564u6O.js","./site-assets/pdf.worker.min-B5Yc7dP4.mjs","./site-assets/preload-helper-DUTjbZNf.js","./site-assets/purify.es-BQJV6A36.js","./site-assets/rolldown-runtime-DUjHZjTj.js","./site-assets/scan-layout-CgznW_mM.js","./site-assets/typeof-B5XbjTb1.js","./site-assets/worker.min-B9Bty8gg.js"];
+const CACHE = 'lifecase-shell-676f88a09d71073d';
+const SHELL = ["./","./index.html","./manifest.webmanifest","./icon-192.png","./icon-512.png","./app.js?v=676f88a09d71073d","./styles.css?v=676f88a09d71073d","./site-assets/appointment-intake-C9VZiNck.js","./site-assets/document-evidence-BqnOCAC2.js","./site-assets/document-evidence-DVlRbuFq.js","./site-assets/document-pdf-C-LmJn5b.js","./site-assets/document-question-D3Ucb2xz.js","./site-assets/document-question-DFqArNy9.js","./site-assets/health-worker-BG6KKC8a.js","./site-assets/html2canvas-saIJPa4Z.js","./site-assets/index.es-CUAmcuPQ.js","./site-assets/mail-file-le7CGjR4.js","./site-assets/model-BglaZzPp.js","./site-assets/ocr-ilgcLB0F.js","./site-assets/pdf-Cn4t338t.js","./site-assets/pdf.worker.min-B5Yc7dP4.mjs","./site-assets/preload-helper-DUTjbZNf.js","./site-assets/purify.es-BQJV6A36.js","./site-assets/rolldown-runtime-DUjHZjTj.js","./site-assets/scan-layout-CgznW_mM.js","./site-assets/typeof-B5XbjTb1.js","./site-assets/worker.min-B9Bty8gg.js"];
 const root = new URL('./', self.location.href);
 const urls = new Set(SHELL.map(path => new URL(path, root).href));
 
@@ -29,19 +29,25 @@ self.addEventListener('fetch', event => {
 });
 
 self.addEventListener('push', event => {
-  let kind;
-  try { kind = event.data?.json()?.kind; } catch { return; }
-  if (kind !== 'expiry' && kind !== 'briefing') return;
+  let payload;
+  try { payload = event.data?.json(); } catch { return; }
+  const kind = payload?.kind;
+  const timed = kind === 'timed-reminder' && typeof payload.notificationId === 'string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(payload.notificationId);
+  if (kind !== 'expiry' && kind !== 'briefing' && !timed) return;
   const briefing = kind === 'briefing';
-  event.waitUntil(self.registration.showNotification(briefing ? 'LifeCase · Guten Morgen' : 'LifeCase · Ablauferinnerung', {
-    body: briefing ? 'Öffne LifeCase für deinen heutigen Tagesbrief.' : 'Ein Dokument läuft demnächst ab. Öffne LifeCase für die Einzelheiten.',
+  event.waitUntil(self.registration.showNotification(timed ? 'LifeCase · Erinnerung' : briefing ? 'LifeCase · Guten Morgen' : 'LifeCase · Ablauferinnerung', {
+    body: timed ? 'Eine deiner Erinnerungen ist fällig. Öffne LifeCase für die Einzelheiten.' :
+      briefing ? 'Öffne LifeCase für deinen heutigen Tagesbrief.' : 'Ein Dokument läuft demnächst ab. Öffne LifeCase für die Einzelheiten.',
     icon: new URL('icon-192.png', root).href,
-    tag: briefing ? 'lifecase-daily-briefing' : 'lifecase-document-expiry',
+    tag: timed ? 'lifecase-timed-' + payload.notificationId.toLowerCase() : briefing ? 'lifecase-daily-briefing' : 'lifecase-document-expiry',
+    ...(timed ? { renotify: false } : {}),
   }));
 });
 self.addEventListener('notificationclick', event => {
   const briefing = event.notification.tag === 'lifecase-daily-briefing';
-  if (!briefing && event.notification.tag !== 'lifecase-document-expiry') return;
+  const timed = /^lifecase-timed-[0-9a-f-]{36}$/i.test(event.notification.tag);
+  if (!briefing && !timed && event.notification.tag !== 'lifecase-document-expiry') return;
   event.notification.close();
   event.waitUntil((async () => {
     const pages = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
