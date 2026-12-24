@@ -1,4 +1,4 @@
-import { deliverReminders, managePush } from './push-reminders.js';
+import { deliverReminders, deliverTimedReminders, managePush } from './push-reminders.js';
 import { pollRules } from './mail-poll.js';
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
 import { authorizationUrl, createMailDraft, createLunchBlock, driveOriginal, exchange, Failure, listDriveFiles, listCalendar, listMail, messageDetail, messageFile, profile, providers, revokeGoogle, swissDay } from './providers.js';
@@ -177,13 +177,14 @@ Deno.serve(async req => {
   }
   const scheduledMail = url.pathname.endsWith('/poll-mail');
   const scheduledPush = url.pathname.endsWith('/push-reminders');
-  if ((scheduledMail || scheduledPush) && req.method === 'POST') {
+  const scheduledTimed = url.pathname.endsWith('/push-timed-reminders');
+  if ((scheduledMail || scheduledPush || scheduledTimed) && req.method === 'POST') {
     const proof = req.headers.get('x-lifecase-job') || '';
     if (!/^[0-9a-f]{64}$/.test(proof)) return jsonify({ problem: 'Zugriff verweigert.' }, 401, baseHeaders);
     try {
       const permitted = unwrap(await service.rpc('lifecase_mail_job_ok', { p_token: proof }));
       if (!permitted) return jsonify({ problem: 'Zugriff verweigert.' }, 401, baseHeaders);
-      return jsonify(scheduledMail ? await pollRules(service, activeLink) : await deliverReminders(service), 200, baseHeaders);
+      return jsonify(scheduledMail ? await pollRules(service, activeLink) : scheduledTimed ? await deliverTimedReminders(service) : await deliverReminders(service), 200, baseHeaders);
     } catch {
       return jsonify({ problem: 'Geplante LifeCase-Aufgabe fehlgeschlagen.' }, 503, baseHeaders);
     }
@@ -210,7 +211,7 @@ Deno.serve(async req => {
       return jsonify(await askStudio(req, config, values), 200, headers);
     }
     if (action === 'status') return jsonify(await status(user), 200, headers);
-    if (['push-public-key','push-subscribe','push-unsubscribe'].includes(action)) return jsonify(await managePush(service, user, action, values), 200, headers);
+    if (['push-public-key','push-subscribe','push-unsubscribe','push-timed-status','push-timed-enable'].includes(action)) return jsonify(await managePush(service, user, action, values), 200, headers);
     if (action === 'check-mail') return jsonify(await pollRules(service, activeLink, user), 200, headers);
     if (typeof provider !== 'string' || !Object.hasOwn(providers, provider)) throw new Failure(400, 'Unbekannte Verbindung.');
     if (action === 'start') return jsonify(await begin(user, provider, origin, '', values.separateWindow===true), 200, headers);
