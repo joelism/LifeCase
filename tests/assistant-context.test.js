@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { guardAssistantResult, isReadOnlyQuestion, localContextRequest, localTaskOverview, localCaseOverview, needsAccountFacts } from '../src/assistant-context.js';
+import { calendarEntries as calendarEntriesForSynthetic } from '../src/model.js';
+import { guardAssistantResult, isReadOnlyQuestion, localContextRequest, localTaskOverview, localCaseOverview, localAgendaSelection, localPreparationCandidates, needsAccountFacts } from '../src/assistant-context.js';
 const now=new Date('2026-12-24T00:20:00Z'), day='2026-12-25';
 const appointment=(fields={})=>({action:'appointment',fields:{title:'Besprechung',date:day,time:'16:00',endTime:'',location:'',...fields}});
 const task=(fields={})=>({action:'task',fields:{title:'Rechnung bezahlen',date:day,time:'',kind:'Aufgabe',...fields}});
@@ -48,7 +49,7 @@ test('ungrounded day and clock require information / preview; no invented date w
 });
 test('common local agenda, task and decision queries resolve Swiss dates without model calls',()=>{
   assert.deepEqual(localContextRequest('Was steht morgen an?',now),{kind:'agenda',day});
-  assert.deepEqual(localContextRequest('Wann arbeite ich morgen?',now),{kind:'agenda',day});
+  assert.deepEqual(localContextRequest('Wann arbeite ich morgen?',now),{kind:'agenda',day,mode:'work'});
   assert.deepEqual(localContextRequest('Habe ich morgen einen Arzttermin?',now),{kind:'agenda',day});
   assert.deepEqual(localContextRequest('Was muss ich morgen erledigen?',now),{kind:'tasks',day,explicitDate:true});
   assert.deepEqual(localContextRequest('Welche Entscheidungen sind offen?',now),{kind:'decisions'});
@@ -76,3 +77,86 @@ test('task and dossier context show only actual local active linked data, separa
   assert.doesNotMatch(context,/Anderer Fall/);
 });
 
+
+
+test('indirect and dictated information requests, uncertainties and model misclassification never save',()=>{
+  const generic=appointment();
+  const inputs=[
+    'Kannst du bitte kontrollieren, ob ich morgen um 16 Uhr eine Besprechung eintragen muss?',
+    'Kannst du sehen, ob ich morgen um 16 Uhr eine Besprechung eintragen muss?',
+    'Kannst du mir helfen herauszufinden, ob ich morgen um 16 Uhr eine Besprechung eintragen muss?',
+    'Ich möchte wissen, ob ich morgen um 16 Uhr eine Besprechung eintragen muss.',
+    'Sag mir, ob ich morgen um 16 Uhr eine Besprechung eintragen muss',
+    'Schreib mir, ob ich morgen um 16 Uhr eine Besprechung habe',
+    'Ich habe vielleicht morgen um 16 Uhr eine Besprechung',
+    'Ich bin nicht sicher, ob morgen um 16 Uhr Besprechung ist'
+  ];
+  for(const input of inputs){
+    assert.equal(isReadOnlyQuestion(input),true,input);
+    assert.equal(check(generic,input).result.action,'clarify',input);
+    assert.equal(check({action:'workspace',operation:'shopping_check'},input).result.action,'clarify',input);
+  }
+  assert.equal(check(generic,'Trage vielleicht morgen um 16 Uhr eine Besprechung ein').result.action,'clarify');
+  assert.equal(check(generic,'Kannst du morgen um 16 Uhr eine Besprechung eintragen?').result.action,'appointment');
+  assert.equal(check(generic,'Morgen um 16 Uhr Besprechung').review,false);
+});
+
+test('common read-only preparation, decision, dossier and exact time questions have local scope',()=>{
+  assert.deepEqual(localContextRequest('Gibt es etwas, das ich noch entscheiden muss?',now),{kind:'decisions'});
+  assert.deepEqual(localContextRequest('Gibt es offene Aufgaben für Dossier Ausbildung?',now),{kind:'case',query:'Ausbildung'});
+  const prepare=localContextRequest('Was muss ich für das Gespräch vorbereiten?',now);
+  assert.equal(prepare.kind,'prepare');
+  assert.equal(localContextRequest('Was muss ich für Dossier Ausbildung vorbereiten?',now).caseQuery,'Ausbildung');
+  assert.deepEqual(localContextRequest('Was steht heute noch an?',now),{kind:'agenda',day:'2026-12-24',mode:'remaining'});
+  assert.deepEqual(localContextRequest('Wann ist mein nächster Termin?',now),{kind:'agenda',day:'2026-12-24',mode:'next'});
+  assert.deepEqual(localContextRequest('Habe ich am Donnerstag um 16 Uhr einen Arzttermin?',new Date('2026-12-24T17:00Z')),
+    {kind:'agenda',day:'2026-12-24',mode:'at',time:'16:00',medical:true});
+  assert.deepEqual(localContextRequest('Und am Freitag?',now,day),{kind:'agenda',day});
+  assert.deepEqual(localContextRequest('Wie sieht mein Tag morgen aus?',now),{kind:'agenda',day});
+});
+
+test('remaining today, work and exact-time/next checks use recorded times, not imagined durations',()=>{
+  const date='2026-12-24', ref=new Date('2026-12-24T11:30:00Z'); // 12:30 Zurich
+  const agenda=calendarEntriesForSynthetic([
+    row('past',{title:'Vorbei',kind:'Termin',date,time:'08:00',endTime:'09:00'}),
+    row('point',{title:'Ohne Endzeit vorbei',kind:'Termin',date,time:'09:30'}),
+    row('active',{title:'Noch laufend',kind:'Termin',date,time:'12:00',endTime:'12:45'}),
+    row('untimed',{title:'Uhrzeit offen',kind:'Termin',date}),
+    row('work',{title:'Schicht',kind:'Schicht',date,time:'13:00',endTime:'17:00'}),
+    row('doctor',{title:'Arzttermin',kind:'Termin',date,time:'16:00',endTime:'16:30'}),
+    row('task',{title:'Noch offen',kind:'Aufgabe',date,time:'08:00'}),
+    row('cancelled',{title:'Abgesagt',kind:'Termin',date,time:'15:00',status:'Abgesagt'}),
+    row('next-day',{title:'Später',kind:'Termin',date:day,time:'15:00'})
+  ]);
+  const selection=mode=>localAgendaSelection(agenda,{day:date,mode,time:'16:00',medical:true},ref);
+  assert.deepEqual(selection('work').entries.map(x=>x.row.id),['work']);
+  const remaining=selection('remaining').entries.map(x=>x.row.id);
+  assert.ok(['active','untimed','doctor','task','work'].every(id=>remaining.includes(id)));
+  assert.ok(['past','point','cancelled'].every(id=>!remaining.includes(id)));
+  assert.deepEqual(selection('at').entries.map(x=>x.row.id),['doctor']);
+  assert.deepEqual(selection('next').entries.map(x=>x.row.id),['doctor']);
+  assert.equal(selection('next').untimed,1);
+  const later=localAgendaSelection(agenda,{day:date,mode:'next'},new Date('2026-12-24T18:00Z'));
+  assert.deepEqual(later.entries.map(x=>x.row.id),['next-day']);
+  assert.equal(later.through,'2027-01-23');
+});
+
+test('preparation candidates stay in the selected dossier, never save and distinguish linked from unrelated documents',()=>{
+  const ref=new Date('2026-12-24T11:30Z');
+  const dossier=row('case',{title:'Ausbildung'},'Fälle');
+  const other=row('other',{title:'Gesundheit'},'Fälle');
+  const source=row('s',{title:'Standortgespräch',kind:'Termin',date:day,time:'16:00',caseIds:['case']});
+  const another=row('a',{title:'Arztbesuch',kind:'Termin',date:day,time:'17:00',caseIds:['other']});
+  const doc=row('d',{title:'Unterlagen',caseIds:['case']},'Beweismittel');
+  const unrelated=row('x',{title:'Fremde Unterlage',caseIds:['other']},'Beweismittel');
+  const undated={...row('u',{title:'Offene Aufgabe',kind:'Aufgabe',date:'',caseIds:['case']}),created_at:'2026-12-21T12:00Z'};
+  const rows=[dossier,other,source,another,doc,unrelated,undated];
+  const request=localContextRequest('Was muss ich für Dossier Ausbildung vorbereiten?',ref);
+  const candidates=localPreparationCandidates(rows,request,ref,dossier);
+  assert.deepEqual(candidates.map(item=>item.row.id),['s']);
+  assert.deepEqual(candidates[0].documents.map(item=>item.id),['d']);
+  assert.match(localCaseOverview(rows,dossier,day),/Offene Aufgabe · Ohne Datum/);
+  assert.doesNotMatch(localCaseOverview(rows,dossier,day),/21.12.2026/);
+  const named=localPreparationCandidates(rows,localContextRequest('Was muss ich für das Standortgespräch vorbereiten?',ref),ref);
+  assert.deepEqual(named.map(item=>item.row.id),['s']);
+});
