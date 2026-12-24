@@ -13,6 +13,28 @@ const explicitZonePattern = /\b(?:UTC|GMT|CET|CEST|MEZ|MESZ|[EP]ST|[EP]DT|BST|IS
 const uncertainPattern = /\b(?:verfügbar|zeitfenster|welche uhrzeit|wann.{0,30}passen|würde.{0,20}passen|availability)\b|voraussichtlich|unverbindlich|würde.{0,40}passen|alternativ|terminvorschlag|könnten|falls.{0,40}passt|möchtest du|tentative|proposed|subject to change/i;
 const proposalLanguage = /\b(?:vorschlag|vorschlagen|schlag\p{L}*\s+.{0,50}\bvor|würde\s+.{0,50}\b(?:gehen|passen|vorschlagen|anbieten)|wäre[n]?\s+(?:noch\s+)?möglich|(?:Uhr|Termin|Zeit)\s+(?:ist|sind)\s+(?:noch\s+)?möglich|hätten?\s+Sie\b.{0,100}\bZeit|hättest\s+du\b.{0,100}\bZeit|kann\s+der\s+Termin|sollen\s+wir|noch nicht bestätigt|noch offen|nicht definitiv|bitte\s+(?:um\s+)?(?:terminbestätigung|den Termin bestätigen|bestätigen Sie)|bestätigen Sie bitte|können (?:wir|Sie)\b.{0,130}\?|please confirm the appointment|would you be available|suggested time|tentative)\b/iu;
 const explicitConfirmation = /\b(?:terminbestätigung|terminbestaetigung|bestätigt|bestätigen|vereinbart|festgelegt|fest vereinbart|einladung|confirmed|confirmation|scheduled|invitation)\b|\b(?:ich|wir)\s+(?:lade|laden)\b[\s\S]{0,220}?\bein\b|\bfindet\b[\s\S]{0,180}?\bstatt\b/iu;
+// A subject is only a hint. Require affirmative, date-linked current-message wording
+// before using the no-review path. A copied invitation or a free calendar slot
+// does not establish that the recipient has a definite appointment.
+const bodyConfirmation = /\b(?:ich|wir)\s+(?:lade|laden)\b[\s\S]{0,220}?\bein\b|\b(?:ich|wir|hiermit)\s+(?:bestätige[n]?|bestätigen)\b|\b(?:bestätigt|fest vereinbart|festgelegt|vereinbart)\b|\bfindet\b[\s\S]{0,180}?\bstatt\b|\b(?:ihr(?:e[rn]?)?|dein(?:e[rn]?)?|unser(?:e[rn]?)?|der|das)\s+(?:[\p{L}]+)?(?:termin|gespräch|sitzung|besprechung)\b[^!?;]{0,140}\b(?:ist|beginnt|startet)\b|\b(?:sie|du)\s+(?:sind|bist)\b[^!?;]{0,140}\beingeladen\b|\b(?:we|i)\s+(?:confirm|invite)\b|\b(?:your|our|the)\s+(?:appointment|meeting|consultation)\b[^!?;]{0,140}\b(?:is|has been|starts)\s+(?:confirmed|scheduled|booked|on|at)\b/iu;
+const notDefinitive = /\b(?:provisorisch\p{L}*|vorläufig\p{L}*|reservier\p{L}*|unter\s+vorbehalt|unbestätigt|ausstehend|noch\s+zu\s+bestätigen|(?:nicht|kein(?:e[nrs]?)?)\s+(?:[\p{L}]+\s+){0,3}(?:bestätigt|vereinbart|festgelegt|gebucht)|nicht\s+(?:[\p{L}]+\s+){0,2}bestätigt|bestätig\p{L}*\s+[^.!?;]{0,35}\bnicht|nicht\s+teilnehmen|nicht\s+dabei|nicht\s+wahrnehmen|nur\s+zur\s+kenntnis|zur\s+information|for\s+your\s+information|fyi|not\s+(?:yet\s+)?confirmed|cannot\s+attend|can.t\s+attend|provisional|pencil(?:led|ed)?\s+in|on\s+hold|pending\s+confirmation)\b/iu;
+const forwardedSubject = /^\s*(?:(?:re|aw)\s*:\s*)*(?:wg|fw|fwd)\s*:/i;
+function definiteCurrentBody(eventLines,index,hasSubject,reference) {
+  const first=hasSubject?1:0;
+  if(index<first)return false;
+  const line=eventLines[index];
+  // Date-bearing questions and statements of uncertainty never auto-save.
+  if(!line || /\?/.test(line))return false;
+  // Possibility/offer words on the dated statement are not a confirmation.
+  const datedClauses=line.split(/(?<!\d\.)(?<=[.!?])\s+(?=\p{Lu})|[;|]/u).filter(part=>readDates(part,reference).length);
+  if(datedClauses.some(part=>/\b(?:möglich|machbar|frei|verfügbar|könnte[n]?|wäre[n]?|possible|available|could|would)\b/iu.test(part)))return false;
+  // Include directly adjacent continuation lines only when they cannot refer
+  // to a different dated appointment. Never include the subject itself.
+  const context=[index-1,index,index+1].filter(i=>i>=first&&i<eventLines.length&&
+    (i===index||(!readDates(eventLines[i],reference).length&&!/\?/.test(eventLines[i]))))
+    .map(i=>eventLines[i]).join(' ');
+  return bodyConfirmation.test(context);
+}
 const noisePattern = /\b(?:bestellung|rechnung|zahlung|lieferung|abo|newsletter|angebot|nur gültig|öffnungszeit\w*|unsubscribe|shipment|invoice|newsletter|discount|sale)\b/i;
 
 const training = {
@@ -265,7 +287,9 @@ export function detectAppointments({ subject = '', body = '', reference = new Da
   const canceled = canceledPattern.test(complete);
   const moved = movedPattern.test(complete);
   const explicitZone = mode === 'mail' && explicitZonePattern.test(complete);
-  const ambiguous = uncertainPattern.test(complete) || proposalLanguage.test(complete) || canceled || moved || explicitZone;
+  const bodyText=eventLines.slice(subject?1:0).join(' ');
+  const uncertainBody=mode==='mail' && (notDefinitive.test(bodyText)||forwardedSubject.test(subject));
+  const ambiguous = uncertainPattern.test(complete) || proposalLanguage.test(complete) || canceled || moved || explicitZone || uncertainBody;
   if (mode === 'mail' && !eventSignal) return [];
   if (mode === 'mail' && noisePattern.test(headline) && !fixedPattern.test(headline)) return [];
   const title = documentTitle(lines, subject);
@@ -282,7 +306,7 @@ export function detectAppointments({ subject = '', body = '', reference = new Da
       .map(item => [item.time + '|' + item.endTime, item])).values()];
     const localLine = [eventLines[index - 1], eventLines[index], eventLines[index + 1]].filter(Boolean).join(' ');
     const place = locationSource(lines,index,reference);
-    const cleanSignal = eventSignal && explicitConfirmation.test(headline + ' ' + localLine);
+    const cleanSignal = eventSignal && (mode==='mail'?definiteCurrentBody(eventLines,index,Boolean(subject),reference):explicitConfirmation.test(headline + ' ' + localLine));
     for (const [position, date] of dates.entries()) {
       if (mode === 'mail' && (date.date < referenceDay || Date.parse(date.date) - Date.parse(referenceDay) > 370 * 86400000)) continue;
       const when = times.length === dates.length ? times[position] : times.length === 1 && dates.length === 1 ? times[0] : null;
