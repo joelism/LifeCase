@@ -313,6 +313,8 @@ function refreshRecentSleep() {
 async function sync(showNotice = false) {
   if (!state.verified) return;
   refreshRecentSleep();
+  // Only active calendar views refresh provider metadata, with their own bounded TTL.
+  if (!document.hidden && !dialog.open) connected.refreshVisibleAgenda();
   const epoch = state.epoch;
   daily.load(showNotice);
   followups.load(showNotice);
@@ -749,7 +751,10 @@ window.addEventListener('offline', () => {
   if (state.verified && !dialog.open) render();
 });
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && state.verified && Date.now() - lastSync > 15_000) sync();
+  if (!document.hidden && state.verified && !dialog.open) {
+    connected.refreshVisibleAgenda(true);
+    if (Date.now() - lastSync > 15_000) sync();
+  }
 });
 setInterval(() => {
   if (!document.hidden && state.verified && !dialog.open) sync();
