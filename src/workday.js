@@ -35,7 +35,9 @@ export function shiftWorkdays(entries) {
         (end > first.date || item.endTime > lunch.time);
     });
     if (overlapping) continue;
-    result.push({ ...first, endTime: ordered.at(-1).endTime, shifts: ordered, lunch });
+    const spacing = ordered.some(item => item.spacing === 'Überschneidung') ? 'Überschneidung' :
+      ordered.some(item => item.spacing === 'Knapp') ? 'Knapp' : '';
+    result.push({ ...first, spacing, endTime: ordered.at(-1).endTime, shifts: ordered, lunch });
   }
   return result;
 }
