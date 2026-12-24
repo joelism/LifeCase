@@ -139,33 +139,63 @@ const closingPattern = /(?:^|[.!?]\s+|\s+·\s+)(?:mit freundlichen gr[üu]ssen?|
 // Match a written street/house number and postal code/city, not a geocoded guess.
 // Capitalised locality words stop before prose such as "ein", "statt", "bitte".
 const postalAddress = /(?<![\p{L}\p{N}])((?:\p{Lu}[\p{L}'’.-]*[ -]){0,3}[\p{L}'’-]+(?:[Ss]trasse|[Ss]traße|[Ss]tr\.?|[Ww]eg|[Gg]asse|[Pp]latz|[Aa]llee|[Rr]ing|[Qq]uai|[Ss]teig|[Uu]fer|[Pp]romenade))\s+(\d{1,4}[a-zA-Z]?(?:[-/]\d{1,4}[a-zA-Z]?)?)(?:\s*,\s*|\s+)(?:in\s+)?(?:(?:CH|DE|AT)[- ]?)?(\d{4,5})\s+(\p{Lu}[\p{L}'’.-]*(?:[ -](?:\p{Lu}[\p{L}'’-]*|(?:am|im|an der|bei)\s+\p{Lu}[\p{L}'’-]*)){0,2})/gu;
-const locationUncertain = /\b(?:alternativ|entweder|oder|statt bisher|bisherige[rsn]?|ehemalig\w*|nicht mehr|wahlweise)\b/iu;
+// Decide uncertainty only from the venue clause, never from unrelated arrival
+// instructions ("klingeln oder am Empfang melden").
+const locationUncertain = /\b(?:alternativ|entweder|statt bisher|bisherige[rsn]?|ehemalig\w*|nicht mehr|wahlweise)\b/iu;
+const venueAlternative = /\boder\b\s+(?:an\s+(?:der|die)|in\s+(?:der|die|den|dem)|bei\b|online\b|per\s+(?:Video|Teams|Zoom)|via\s+(?:Teams|Zoom))/iu;
+const locationLabel = /^(?:ort|adresse|treffpunkt|location|wo|veranstaltungsort)\s*:\s*$/iu;
+const administration = /\b(?:rechnungs?adres\p{L}*|rechnung\p{L}*|faktura\p{L}*|korrespondenz\p{L}*|postanschrift|versand\p{L}*|lieferadres\p{L}*|zustelladres\p{L}*|briefpost|billing|invoice|mailing address|shipping address)\b|\b(?:senden|schicken|zustellen|einreichen|mailen|übermitteln|send|submit)\b[^.!?;]{0,110}\b(?:an|to)\b/iu;
+const venueCue = /\b(?:treffpunkt|veranstaltungsort|location|ort|termin\w*|gespräch\w*|besprechung\w*|sitzung\w*|meeting|appointment|treffen|erwarten|empfangen|eingeladen|einladen|lade[n]?|findet|stattfindet)\b/iu;
+const virtualOnly = /\b(?:findet|findet .{0,90}|erfolgt|ist|wird)\s+(?:ausschliesslich\s+|nur\s+)?(?:online|virtuell|per videokonferenz|per teams|via teams|über zoom)\b|\b(?:online|virtuell)\s+statt\b/iu;
 function locationText(input) {
   const lines = currentMailText(input);
   const end = lines.findIndex(line => closingPattern.test(line));
   return (end < 0 ? lines : [...lines.slice(0,end),lines[end].split(closingPattern)[0]]).filter(Boolean);
 }
+const venueLines = input => locationText(input).flatMap(line => line.split(/\s+·\s+/u));
+const postalValue = m => clean(m[1]+' '+m[2]+', '+m[3]+' '+m[4].replace(/[.,]+$/u,''));
 export function inferAppointmentLocation(input) {
-  const lines=locationText(input);
+  const lines=venueLines(input);
   const text=lines.join('\n');
-  if (!text || locationUncertain.test(text)) return '';
-  const explicit=lines.flatMap(line=>line.split(/\s+·\s+/u)).map(line=>locationPattern.exec(line)?.[1]).filter(Boolean).map(value=>clean(value));
-  const addresses=[...text.matchAll(postalAddress)].filter(m=>{
-    // Do not turn an unlabelled sender/signature address into an appointment.
+  if (!text || virtualOnly.test(text)) return '';
+  const explicit=lines.flatMap((line,index)=>{
+    const value=locationPattern.exec(line)?.[1];
+    if(!value || administration.test(line) || locationUncertain.test(line) ||
+        venueAlternative.test(line) || administration.test(lines[index-1] || '') && !venueCue.test(line)) return [];
+    return [clean(value)];
+  });
+  const all=[...text.matchAll(postalAddress)];
+  const addresses=[];
+  for(const m of all){
     const prefix=text.slice(0,m.index);
-    const clause=prefix.split(/(?<=[.!?])\s+(?=\p{Lu})|\s+·\s+|\n/u).at(-1);
-    return /\b(?:an die|an der|in der|in die|in den|bei|zu uns|unter der adresse|treffpunkt|adresse|ort|location|statt|treffen|erwarten|empfangen|eingeladen|termin|gespräch|meeting)\b/iu.test(clause)
-      || /\b(?:um|at)\s+\d{1,2}[:.]\d{2}(?:\s+Uhr)?[ ,]*$/iu.test(clause);
-  }).map(m=>clean(m[1]+' '+m[2]+', '+m[3]+' '+m[4].replace(/[.,]+$/u,'')));
+    const suffix=text.slice(m.index+m[0].length);
+    const parts=prefix.split(/\n|(?<=[.!?])\s+(?=\p{Lu})/u);
+    // A bare address can continue a standalone venue label or a clear preceding
+    // appointment phrase. It cannot inherit the cue from an unrelated sentence.
+    const immediate=parts.at(-1);
+    const prior=parts.at(-2) || '';
+    const lead=immediate.trim()?immediate:prior;
+    const trailing=suffix.split(/\n|(?<=[.!?])\s+(?=\p{Lu})/u)[0];
+    const clause=lead+' '+trailing;
+    const separateAdministrative=administration.test(prior) && /^(?:adresse|location)\s*:/iu.test(lead.trim());
+    const hasVenue=venueCue.test(lead) || locationLabel.test(lead.trim()) || locationPattern.test(lead.trim()) ||
+      /\b(?:um|at)\s+\d{1,2}[:.]\d{2}(?:\s+Uhr)?[ ,]*(?:an\s+(?:der|die)|in\s+(?:der|die|den)|bei)\s*$/iu.test(lead);
+    // Bare "an die"/"bei" is not a venue cue. Reject billing and document-
+    // delivery instructions even with a valid-looking address.
+    if(!hasVenue || separateAdministrative || administration.test(clause) || virtualOnly.test(clause)) continue;
+    if(locationUncertain.test(clause) || venueAlternative.test(clause)) return '';
+    addresses.push(postalValue(m));
+  }
   const distinct=[...new Set(addresses)];
   if (distinct.length>1 || new Set(explicit).size>1) return '';
   if (distinct.length===1) {
-    // An explicitly labelled different venue and a postal address might refer to
-    // separate places. Do not guess which is the appointment location.
     if(explicit.length && ![...explicit[0].matchAll(postalAddress)].length) return explicit[0];
     return distinct[0];
   }
-  return explicit[0] || '';
+  // Avoid treating a rejected postal address in an explicit but ambiguous
+  // label as a generic venue name. Online-only meetings have no physical venue.
+  if(explicit.length && ![...explicit[0].matchAll(postalAddress)].length) return explicit[0];
+  return '';
 }
 // Legacy pending suggestions may have an empty location even though the stored
 // source excerpts contain the full address. Preserve any already saved value.
@@ -177,8 +207,8 @@ function locationSource(lines,index,reference) {
   if(readDates(line,reference).length>1) return {location:'',evidence:line};
   const before=lines[index-1];
   const scope=[line];
-  if(before && locationPattern.test(before) && !readDates(before,reference).length) scope.unshift(before);
-  for(let i=index+1;i<Math.min(lines.length,index+4);i++){
+  if(before && (locationPattern.test(before) || locationLabel.test(before)) && !readDates(before,reference).length) scope.unshift(before);
+  for(let i=index+1;i<Math.min(lines.length,index+7);i++){
     if(readDates(lines[i],reference).length || closingPattern.test(lines[i])) break;
     scope.push(lines[i]);
   }

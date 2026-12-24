@@ -135,3 +135,26 @@ test('location recognition rejects signatures and ambiguous options; separate ex
   const two=lookup('Am 25.02.2027 um 14:00 Uhr Termin an der Musterstrasse 2, 5001 Aarau.\nAm 26.02.2027 um 15:00 Uhr Gespräch an der Beispielstrasse 1, 5000 Aarau.');
   assert.deepEqual(two.map(x=>x.location),['Musterstrasse 2, 5001 Aarau','Beispielstrasse 1, 5000 Aarau']);
 });
+
+test('mail venue context excludes billing and correspondence, accepts arrival choices and stacked address labels',()=>{
+  const lookup=body=>detectAppointments({subject:'Terminbestätigung',body,reference:new Date('2026-12-24')})[0];
+  const when='Unser Gespräch findet am 18. Januar 2027 um 15:00 Uhr';
+  for(const body of [
+    when+' online statt.\nBitte senden Sie Ihre Rechnung an die Musterstrasse 8, 5000 Aarau.',
+    when+' statt.\nBitte senden Sie Ihre Unterlagen an die Musterstrasse 8, 5000 Aarau.',
+    when+' statt.\nRechnungsadresse: Musterstrasse 8, 5000 Aarau',
+    when+' online statt.\nAdresse: Musterstrasse 8, 5000 Aarau',
+    when+' statt.\nBitte senden Sie Ihre Rechnung postalisch.\nAdresse: Musterstrasse 8, 5000 Aarau',
+  ]) assert.equal(lookup(body).location,'',body);
+  assert.equal(lookup(when+' an der Beispielstrasse 1, 5000 Aarau statt. Bitte klingeln oder am Empfang melden.').location,'Beispielstrasse 1, 5000 Aarau');
+  assert.equal(lookup(when+' an der Beispielstrasse 1, 5000 Aarau oder online statt.').location,'');
+  assert.equal(lookup(when+' statt.\nOrt: Praxis Nord\nBitte senden Sie Ihre Rechnung an die Musterstrasse 8, 5000 Aarau.').location,'Praxis Nord');
+  assert.equal(lookup(when+' an der Beispielstrasse 1, 5000 Aarau statt.\nBitte senden Sie Ihre Rechnung an die Musterstrasse 8, 5000 Aarau.').location,'Beispielstrasse 1, 5000 Aarau');
+  for(const label of ['Treffpunkt:','Wir treffen uns an der']){
+    const body=when+' statt.\n'+label+'\nMusterstrasse 8\n5000 Aarau\nBitte den Seiteneingang benutzen.';
+    const proposal=lookup(body);
+    assert.equal(proposal.location,'Musterstrasse 8, 5000 Aarau',label);
+    assert.match(proposal.evidence,/Seiteneingang/);
+    assert.equal(appointmentSuggestionLocation({location:'',evidence:proposal.evidence}),proposal.location);
+  }
+});
