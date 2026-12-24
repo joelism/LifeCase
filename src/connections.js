@@ -3,6 +3,7 @@ import { message, saveImportedMail, storeImportedOriginal, userError } from './b
 import { clearHealthRows, connection, healthRows, writeHealthRows } from './connections-api.js';
 import { expandEvents, providers } from './connected-model.js';
 import { mailDetail } from './connected-views.js';
+import { mailTaskDraft } from './deadline-drafts.js';
 import { closeDialog, editRecord, errorAt, openDialog, openRecord } from './editor.js';
 import { measures } from './health-data.js';
 import { icon } from './icons.js';
@@ -249,9 +250,14 @@ export function makeConnections(ctx) {
         ctx.notify(failures ? 'E-Mail gespeichert. ' + failures + ' Datei(en) konnten nicht übernommen werden. Du kannst den Import wiederholen.' :
           'E-Mail im Dossier «' + nameOf(dossier) + '» gespeichert.');
         if (!form.isConnected || !modal.open) return;
-        if (details.has('task')) editRecord('Kalender', null, ctx, { kind: 'Aufgabe', title: 'Nachfassen · ' + nameOf(saved).slice(0, 225),
-          caseIds: [caseId], relatedIds: [saved.id] });
-        else openRecord(saved.id, ctx);
+        if (details.has('task')) {
+          const draft = mailTaskDraft(mail);
+          const existing = ctx.rows().find(row => sectionOf(row) === 'Kalender' && isActive(row)
+            && row.fields.kind === 'Aufgabe' && row.fields.title === draft.title
+            && (row.fields.date || '') === draft.date && Array.isArray(row.fields.relatedIds) && row.fields.relatedIds.includes(saved.id));
+          if (existing) openRecord(existing.id,ctx);
+          else editRecord('Kalender', null, ctx, { ...draft, caseIds: [caseId], relatedIds: [saved.id] });
+        } else openRecord(saved.id, ctx);
       });
     });
   }
