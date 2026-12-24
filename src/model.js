@@ -190,8 +190,16 @@ export function calendarEntries(records) {
     return [];
   }).sort((a, b) => (a.date + (a.time || '00:00')).localeCompare(b.date + (b.time || '00:00')));
 }
-export function reminderDue(item, current) {
+export function reminderDue(item, current, now = new Date()) {
   if (item.state !== 'Offen' || !item.date) return false;
+  if (item.kind === 'Aufgabe' && item.row?.fields?.timedReminderRequested === true &&
+      /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(item.time || '')) {
+    // Explicit timed reminders stay visible until completed, without treating
+    // a morning reminder as due before its requested clock time.
+    if (item.date !== current) return item.date < current;
+    const localClock = new Intl.DateTimeFormat('sv-SE', { timeZone: CH_ZONE, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(now);
+    return localClock >= item.time;
+  }
   if (item.reminderDate && current >= item.reminderDate && current <= item.date) return true;
   if (item.kind === 'Erinnerung' && item.date <= current) return true;
   if (item.reminderDays === '' || item.reminderDays == null || !/^\d+$/.test(item.reminderDays)) return false;
