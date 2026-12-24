@@ -13,10 +13,10 @@ function record(suffix, fields, section='Kalender') {
   return {id:'80000000-0000-4000-8000-00000000000'+suffix,section,revision:1,created_at:day+'T08:00:00Z',updated_at:day+'T08:00:00Z',archived_at:null,fields};
 }
 
-async function fixture(t, external=false) {
+async function fixture(t, external=false, options={}) {
   const browser=process.env.LIFECASE_TEST_ENGINE==='webkit' ? await webkit.launch() : await chromium.launch({headless:true,executablePath:process.env.LIFECASE_TEST_BROWSER,args:['--no-sandbox']});
   t.after(()=>browser.close());
-  const context=await browser.newContext({viewport:{width:1150,height:900},timezoneId:'Europe/Zurich',serviceWorkers:'block'});
+  const context=await browser.newContext({viewport:options.mobile?{width:390,height:844}:{width:1150,height:900},timezoneId:'Europe/Zurich',serviceWorkers:'block'});
   const target=record(1,{title:'Standortgespräch',kind:'Termin',date:day,time:'18:00',endTime:'',notes:'Private Notiz',personIds:[person]});
   const shift=record(2,{title:'Eigene Filialschicht',kind:'Schicht',date:day,time:'13:00',endTime:'17:00'});
   const pending=record(3,{title:'Scan zur Prüfung',kind:'Dokument',decisionState:'Fällig',pendingScan:[{kind:'Frist',title:'Antwort',date:day,evidence:'Bitte bis zum Datum antworten.'}]},'Beweismittel');
@@ -25,7 +25,10 @@ async function fixture(t, external=false) {
   const mail={id:'40000000-0000-4000-8000-000000000001',provider:'microsoft',intake_key:'test',
     details:{title:'AW: Standortgespräch',date:day,time:'15:00',reason:'Startzeit bitte prüfen',evidence:'Neu beginnen wir um 15.00 Uhr.'}};
   let active=true;
-  const writes=[];
+  const more=options.six?Array.from({length:5},(_,i)=>({id:'41000000-0000-4000-8000-'+String(i+1).padStart(12,'0'),
+    provider:'microsoft',intake_key:'demo-'+i,details:{title:'Synthetischer Vorschlag '+(i+1),
+    date:i===0?'2026-12-01':day,time:'10:00',evidence:'Ein neuer Terminvorschlag.'}})):[];
+  const writes=[],assistantCalls=[];
   const json=(route,obj,status=200)=>route.fulfill({status,headers:{'Content-Type':'application/json; charset=utf-8','Access-Control-Allow-Origin':origin,'Access-Control-Allow-Headers':'*'},body:JSON.stringify(obj)});
   const payload=Buffer.from(JSON.stringify({sub:user.id,aal:'aal2',exp:Math.round(Date.now()/1000)+3600})).toString('base64url');
   const session={access_token:'eyJhbGciOiJub25lIn0.'+payload+'.fixture',refresh_token:'fixture-refresh',token_type:'bearer',expires_in:3600,user};
@@ -68,7 +71,7 @@ async function fixture(t, external=false) {
         active=false;
         return json(route,[{id:mail.id}]);
       }
-      return json(route,active?[mail]:[]);
+      return json(route,active?[mail,...more]:more);
     }
     if (url.pathname.endsWith('/rpc/lifecase_decide_appointment')) {
       const data=request.postDataJSON();
@@ -88,7 +91,8 @@ async function fixture(t, external=false) {
       if (action==='status') return json(route,{accounts:external?{microsoft:{connected:true,available:true,email:mailbox,accountRef:'only-test'}}:{},callback:''});
       if (action==='calendar') return json(route,{events:external?[{id:'provider-event',provider:'microsoft',title:'Standortgespräch',date:day,endDate:day,time:'18:00',endTime:'18:30'}]:[]});
       if (action==='assistant-briefing') return json(route,{action:'briefing',text:'Der Testtag',help:''});
-      if (action==='assistant-status') return json(route,{available:false});
+      if (action==='assistant-status') return json(route,{available:options.six===true});
+      if (action==='assistant') {assistantCalls.push(action); return json(route,{action:'answer',reply:'Unpassende Modellantwort'});}
       return json(route,{});
     }
     if (url.pathname.startsWith('/rest/v1/')) return json(route,[]);
@@ -99,8 +103,9 @@ async function fixture(t, external=false) {
   await page.locator('#login-form [name=email]').fill(mailbox);
   await page.locator('#login-form [name=password]').fill('fixture-only-password');
   await page.locator('#login-form [type=submit]').click();
-  await page.getByRole('navigation',{name:'Hauptnavigation'}).getByRole('button',{name:'Entscheidungen',exact:true}).click();
-  return {page,target,shift,pending,dossier,writes};
+  if(options.mobile) await page.getByRole('button',{name:'6 Terminvorschläge prüfen'}).click();
+  else await page.getByRole('navigation',{name:'Hauptnavigation'}).getByRole('button',{name:'Entscheidungen',exact:true}).click();
+  return {page,target,shift,pending,dossier,writes,assistantCalls};
 }
 
 test('decision inbox keeps original appointment and shift visible; explicit save updates one existing event',async t=>{
@@ -149,4 +154,31 @@ test('deferred scan displays source, needs a case decision and saves only after 
   assert.deepEqual(writes[0].fields.caseIds,[dossier.id]);
   assert.deepEqual(writes[0].fields.relatedIds,[pending.id]);
   assert.equal(writes[1].fields.decisionState,'Erledigt');
+});
+
+test('actual mobile decision screen with six suggestions answers typo and numeric correction from the same data',async t=>{
+  const {page,writes,assistantCalls}=await fixture(t,false,{mobile:true,six:true});
+  await page.locator('#review-mail').getByText('6',{exact:true}).waitFor();
+  assert.equal(await page.locator('.decision-card').filter({hasText:'Mailvorschlag'}).count(),6);
+  await page.locator('[data-assistant]:visible').first().click();
+  const dialog=page.locator('dialog');
+  const ask=async text=>{await dialog.getByRole('textbox',{name:'Deine Nachricht'}).fill(text);await dialog.getByRole('button',{name:'Nachricht senden'}).click();};
+  await ask('welche termine hast du orfen?');
+  const reply=dialog.locator('.assistant-bubble.assistant').filter({hasText:'6 offene Terminvorschläge zur Prüfung:'}).last();
+  await reply.waitFor();
+  const answer=await reply.innerText();
+  assert.match(answer,/Standortgespräch/);
+  for(let i=1;i<=5;i++)assert.match(answer,new RegExp('Synthetischer Vorschlag '+i));
+  assert.match(answer,/Datum bereits vorbei, noch zu prüfen/);
+  assert.equal(await dialog.locator('[data-assistant-mail-review]').count(),6);
+  assert.doesNotMatch(answer,/Im Kalender und Arbeitsplan/);
+  await ask('es steht 6');
+  await dialog.getByText(/Genau, die 6 beziehen sich auf die noch offenen Terminvorschläge/).waitFor();
+  assert.equal(await dialog.locator('[data-assistant-mail-review]').count(),6);
+  assert.equal(writes.length,0);
+  assert.equal(assistantCalls.length,0);
+  await ask('Welche Termine habe ich morgen?');
+  await dialog.getByText(/Im Kalender und Arbeitsplan/).waitFor();
+  assert.equal(writes.length,0);
+  assert.equal(assistantCalls.length,0);
 });
