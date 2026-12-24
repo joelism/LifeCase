@@ -31,7 +31,7 @@ test('LifeCase sends a bounded conversation to the OpenAI Responses API and vali
     },
   });
   assert.deepEqual(result, { action: 'appointment', fields: { title: sample.title, date: sample.date,
-    time: sample.time, endTime: sample.endTime, endDate: '', location: sample.location } });
+    time: sample.time, endTime: sample.endTime, endDate: '', location: '' } });
 });
 
 test('OpenAI redirects fail without forwarding the request', async () => {
@@ -101,7 +101,9 @@ test('a reported statement in chat keeps the exact source text and goes to the r
 test('the assistant can reference a dossier when reading its entries or scheduling a related appointment', () => {
   assert.deepEqual(assistantIntent({ ...blank, action:'case_overview', caseQuery:'Migros Igelweid' }, now),
     { action:'case_overview', caseQuery:'Migros Igelweid' });
-  assert.equal(assistantIntent({ ...sample, caseQuery:'Migros Igelweid' }, now).caseQuery, 'Migros Igelweid');
+  assert.equal(assistantIntent({ ...sample, caseQuery:'Migros Igelweid' }, now).caseQuery, undefined);
+  const request = [{role:'user', content:'Termin am 30.11.2026 um 16 Uhr, dauert eine Stunde, im Dossier Migros Igelweid'}];
+  assert.equal(assistantIntent({ ...sample, caseQuery:'Migros Igelweid' }, now, request).caseQuery, 'Migros Igelweid');
 });
 
 test('the proactive briefing sends only allowlisted counts and times and uses relevant existing actions', async () => {
@@ -133,9 +135,13 @@ test('a medical appointment with no start time stays a draft and a model-suggest
   assert.equal(result.fields.appointmentType, 'psychology');
   assert.equal(result.fields.appointmentProvider, 'PDAG');
   assert.equal(result.fields.location, '');
-  const correction = { role: 'user', content: 'Es ist an der Beispielstrasse 99 in Aarau, Beginn 16 Uhr.' };
-  const changed = assistantIntent({ ...model, time: '16:00', location: 'Beispielstrasse 99' }, now, [...user, correction]);
+  const correction = { role: 'user', content: 'Korrektur: an der Beispielstrasse 99 in Aarau, Beginn 16 Uhr.' };
+  const question = {role:'assistant', content:'Welche Uhrzeit und welcher Ort sind richtig?'};
+  const changed = assistantIntent({ ...model, time: '16:00', location: 'Beispielstrasse 99' }, now, [...user, question, correction]);
   assert.equal(changed.fields.location, 'Beispielstrasse 99');
+  assert.equal(changed.fields.time, '16:00');
+  assert.equal(changed.fields.date, '2027-01-01');
+  assert.equal(assistantIntent({...model, time:'16:00', location:'Beispielstrasse 99'}, now, [correction]).action, 'clarify');
   assert.throws(() => assistantIntent({ ...model, appointmentType: '', appointmentProvider: '' }, now, user), { status: 422 });
 });
 
