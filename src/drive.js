@@ -1,4 +1,5 @@
 import { connection } from './connections-api.js';
+import { selectedAccount, providerCacheIdentity, providerRefreshNeeded } from './provider-cache.js';
 import { message, saveImportedMail, storeImportedOriginal, userError } from './backend.js';
 import { editRecord, errorAt, openDialog, openRecord } from './editor.js';
 import { icon } from './icons.js';
@@ -7,27 +8,38 @@ import { isActive, nameOf, sectionOf, sha256, showDate, today } from './model.js
 import { button, empty, esc, options, tag } from './ui.js';
 import { heading, panel } from './views.js';
 
-const initial = () => ({ stack: [], rows: [], query: '', next: '', loading: false, loaded: false, error: '' });
+const initial = () => ({ stack: [], rows: [], query: '', next: '', loading: false, loaded: false, error: '', checkedAt:0,attemptedAt:0 });
 const acceptedSections = ['Fälle','Arztzeugnisse','Rezepte','Beweismittel','Gesundheit'];
 
 export function makeDrive(ctx, accounts, updateAccounts) {
   const state = initial();
   let sequence = 0;
-  let chosenFile = null;
-  function reset() { ++sequence; chosenFile=null; Object.assign(state, initial()); }
+  let chosenFile = null, cachedIdentity;
+  const currentIdentity=()=>providerCacheIdentity(accounts(),'drive');
+  function reset() { ++sequence; chosenFile=null; cachedIdentity=undefined; Object.assign(state, initial()); }
+  function checkIdentity() {
+    const identity=currentIdentity();
+    if (cachedIdentity!==undefined && cachedIdentity!==identity) {
+      ++sequence; if(!chosenFile?.local) chosenFile=null; Object.assign(state,initial());
+    }
+    cachedIdentity=identity; return identity;
+  }
   function update() { if (ctx.view() === 'Google Drive') ctx.render(); }
   async function load(append = false) {
-    if (!accounts()?.drive?.connected) return;
+    const identity=checkIdentity(), account=selectedAccount(accounts(),'drive');
+    if (!identity) return;
     const serial = ++sequence;
     state.loading = true;
+    state.attemptedAt=Date.now();
     state.error = '';
     update();
     try {
       const response = await connection('drive-list', { provider: 'drive', folder: state.stack.at(-1)?.id || '',
-        query: state.query, cursor: append ? state.next : '' });
-      if (serial !== sequence) return;
+        query: state.query, cursor: append ? state.next : '',...(account?{account}:{}) });
+      if (serial !== sequence || identity!==currentIdentity()) return;
       state.rows = append ? [...state.rows, ...response.rows.filter(row => !state.rows.some(original => original.id === row.id))] : response.rows;
       state.next = response.next;
+      state.checkedAt=Date.now();
     } catch (error) {
       if (serial === sequence) state.error = message(error);
     } finally {
@@ -38,7 +50,7 @@ export function makeDrive(ctx, accounts, updateAccounts) {
       }
     }
   }
-  function activate() { if (ctx.view() === 'Google Drive' && !state.loaded && !state.loading) load(); }
+  function activate(foreground=false) { const identity=checkIdentity(); if (identity && ctx.view()==='Google Drive' && providerRefreshNeeded({...state,foreground})) load(); }
   const localPicker = (compact = false) => '<section class="panel document-file-card' + (compact ? ' document-file-card-compact' : '') + '">' +
     '<div class="document-file-intro"><span class="tile-icon">' + icon('file',20) + '</span><div><span class="document-eyebrow">Einzelne Datei</span><h2>Vom Gerät auswählen</h2>' +
     '<p>Öffne ein PDF, Bild oder eine Textdatei. Auf dem iPhone kannst du in «Dateien» auch Google Drive wählen.</p></div></div>' +
@@ -76,7 +88,8 @@ export function makeDrive(ctx, accounts, updateAccounts) {
   }
   function fileActions(file) {
     if (!file || file.folder) return;
-    chosenFile = file;
+    chosenFile = file.local?file:{...file,sourceAccount:selectedAccount(accounts(),'drive'),sourceIdentity:checkIdentity()};
+    file=chosenFile;
     const source = file.local ? localEvidence(file.local) : driveEvidence(file);
     openDialog(file.local ? 'Ausgewählte Datei' : 'Google-Drive-Datei', '<p class="mail-content">'+esc(file.name)+'</p><div class="actions">'+
       button('In LifeCase ablegen','drive-import-selected',file.id,'download')+
@@ -84,6 +97,9 @@ export function makeDrive(ctx, accounts, updateAccounts) {
       '</div>',button('Schliessen','close'));
   }
   function importFile(file) {
+    const identity=file.sourceIdentity || currentIdentity(), account=file.sourceAccount || selectedAccount(accounts(),'drive');
+    const current=()=>file.local || (currentIdentity()===identity && !!identity && (!account || selectedAccount(accounts(),'drive')===account));
+    if (!current()) {ctx.notify('Google Drive wurde neu verbunden. Wähle die Datei erneut.');return;}
     if (!file.canDownload || file.size > 20 * 1024 * 1024) {
       ctx.notify(file.canDownload ? 'Diese Datei ist grösser als 20 MB.' : 'Google Drive erlaubt den Download dieser Datei nicht.');
       return;
@@ -99,15 +115,20 @@ export function makeDrive(ctx, accounts, updateAccounts) {
       control.disabled = true;
       const epoch = ctx.epoch();
       try {
+        if(!current()) throw userError('Google Drive wurde neu verbunden. Wähle die Datei erneut.');
         const chosen = form.elements.target.value;
         const existing = chosen ? candidates.find(row => row.id === chosen) : null;
-        const blob = file.local ?? await connection('drive-file', { provider: 'drive', id: file.id }, true);
+        if (!file.local) { const status=await connection('status'); if (providerCacheIdentity(status.accounts,'drive')!==identity) throw userError('Google Drive wurde neu verbunden. Wähle die Datei erneut.'); }
+        if (epoch !== ctx.epoch() || !form.isConnected) return;
+        const blob = file.local ?? await connection('drive-file', { provider: 'drive', id: file.id,...(account?{account}:{}) }, true);
         if (epoch !== ctx.epoch()) return;
+        if(!current()) throw userError('Google Drive wurde neu verbunden. Wähle die Datei erneut.');
         const rawName = file.nativeDoc && !/\.pdf$/i.test(file.name) ? file.name + '.pdf' : file.name;
         const safeName = rawName.replace(/[\u0000-\u001f/\\]/g, '_').slice(0, 220) || 'Drive-Datei';
         const original = new File([blob], safeName, { type: file.mime });
         const fingerprint = await sha256(new Blob([file.id + ':' + await sha256(original)]));
         if (epoch !== ctx.epoch()) return;
+        if(!current()) throw userError('Google Drive wurde neu verbunden. Wähle die Datei erneut.');
         const row = existing ?? await saveImportedMail({ title: safeName, source: file.local ? 'Dateiauswahl' : file.nativeDoc ? 'Google Docs · PDF-Kopie' : 'Google Drive', date: today(), kind: file.mime === 'application/pdf' ? 'PDF' : file.mime?.startsWith('image/') ? 'Foto' : 'Dokument',
           externalKey: (file.local ? 'selected-file:' : 'drive:') + fingerprint });
         if (epoch !== ctx.epoch()) return;
