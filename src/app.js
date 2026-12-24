@@ -1,6 +1,7 @@
 import { homeTomorrowInsight } from './home-insights.js';
 import { makeDecisionInbox } from './decision-inbox.js';
 import { makeFollowups } from './followups.js';
+import { makeMailActions } from './mail-actions.js';
 import { providerReturnPage } from './provider-grant.js';
 import { isSleepPlanningTime, planSleep, sleepMorning, sleepMorningCanBeSaved, sleepMorningDate, sleepMorningUpdate, sleepPreferences, sleepProfileUpdate, validSleepPlan } from './sleep-plan.js';
 import { renderSleepPlan, sleepSettingsFields } from './sleep-views.js';
@@ -55,6 +56,7 @@ const ctx = {
   importAssistantMail: (mail,getFile) => connected.showMailImport(mail,getFile),
   openAssistantRecord: id => openRecord(id,ctx), returnToAssistant: () => assistant.open(),
   mailSuggestions: () => daily.state.suggestions,
+  mailActionSummary: () => mailActions.summary(), refreshMailActions: (force = false) => mailActions.load(force),
   async refreshMailSuggestions(force = false) { await daily.load(force); return !daily.state.error; },
   reviewMailSuggestion: id => daily.click({ suggestion: id }),
   reviewMailReply: (id, time) => daily.reviewSuggestion(id, time),
@@ -66,6 +68,7 @@ const connected = makeConnections(ctx);
 const daily = makeDaily(ctx, () => connected.state.accounts);
 const decisions = makeDecisionInbox(ctx);
 const followups = makeFollowups(ctx);
+const mailActions = makeMailActions(ctx);
 const assistant = makeAssistant(ctx, () => connected.state.accounts);
 const drive = makeDrive(ctx, () => connected.state.accounts, () => connected.status(true));
 const planner = makePlanner(ctx);
@@ -127,6 +130,7 @@ function cleared() {
   daily.reset();
   decisions.reset();
   followups.reset();
+  mailActions.reset();
   assistant.reset();
   briefing.reset();
   lastSync = 0;
@@ -230,7 +234,7 @@ function mainView(sleep) {
     const snapshot = !state.loading && lastSync > 0 ?
       briefingSnapshot(state.rows, connected.state.events, daily.state.suggestions.length) : null;
     return dashboard(state.rows, state.loading, connected.state, {
-      name: profileName(state.session?.user), suggestions: daily.state.suggestions.length,
+      name: profileName(state.session?.user), suggestions: daily.state.suggestions.length, mailActions:mailActions.summary(),
       tomorrow: homeTomorrowInsight(state.rows, { calendarIncomplete: partial }),
       sleep: sleep ? renderSleepPlan(sleep, connected.state.recentSleep, { compact: true }) : '',
       // Pending proposals have their own row on Home, so the brief does not repeat them.
@@ -245,7 +249,7 @@ function mainView(sleep) {
     // Do not ask AI to summarize incomplete calendars. Local observations remain useful.
     if (snapshot && !partial) queueMicrotask(() => { if (state.verified && state.view === 'Tagesbrief') briefing.refresh(snapshot); });
     return dailyDetails(state.rows, state.loading, connected.state, {
-      suggestions, commitments: followups.summary(), briefing: snapshot ? briefing.view(snapshot, partial) : '',
+      suggestions, commitments: followups.summary(), mailActions:mailActions.summary(), briefing: snapshot ? briefing.view(snapshot, partial) : '',
       sleep: sleep ? renderSleepPlan(sleep, connected.state.recentSleep) : '',
     });
   }
@@ -254,7 +258,7 @@ function mainView(sleep) {
   if (state.view === 'Scannen') return scanPage(state.rows);
   if (state.view === 'Google Drive') return drive.view();
   if (state.view === 'Erinnerungen') return reminderPage();
-  if (state.view === 'Entscheidungen') return decisions.view() + followups.view();
+  if (state.view === 'Entscheidungen') return decisions.view() + mailActions.view() + followups.view();
   if (state.view === 'Terminprüfung') return mailReview(daily.state, connected.state.accounts);
   if (state.view === 'Posteingang') return mailboxView(connected.state);
   if (state.view === 'Verbindungen') return connectionsView(connected.state);
@@ -318,6 +322,7 @@ async function sync(showNotice = false) {
   const epoch = state.epoch;
   daily.load(showNotice);
   followups.load(showNotice);
+  mailActions.load(showNotice);
   const revision = ++syncVersion;
   state.loading = true;
   try {
@@ -588,7 +593,7 @@ document.addEventListener('click', async event => {
   if ('install' in action) { await installLifeCase(); return; }
   if ('close' in action) { closeDialog(); return; }
   if (!state.verified) return;
-  if (decisions.click(action) || followups.click(action) || daily.click(action) || drive.handle(action) || planner.click(action) || connected.click(action)) return;
+  if (decisions.click(action) || mailActions.click(action) || followups.click(action) || daily.click(action) || drive.handle(action) || planner.click(action) || connected.click(action)) return;
   if ('view' in action) go(action.view);
   else if ('metric' in action) go(...action.metric.split('|'));
   else if ('sectionScope' in action) {
