@@ -199,7 +199,7 @@ export function localCaseOverview(rows, dossier, day=today()) {
 
 const localClock=new Intl.DateTimeFormat('sv-SE',{hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:CH_ZONE});
 const appointmentKinds=new Set(['Termin','Gespräch','Arztbesuch']);
-const actualAppointment=item=>appointmentKinds.has(item.kind)&&!item.external?.lifeCasePause&&!item.external?.allDay;
+const actualAppointment=item=>appointmentKinds.has(item.kind)&&!item.external?.lifeCasePause&&!item.external?.allDay&&item.external?.busy!==false;
 const itemTitle=item=>item.external?.title || (item.row?calendarRecordTitle(item.row):'');
 function ongoingOrFuture(item,day,clock) {
   if(item.continuation) return !item.continuation.until||item.continuation.until>clock;

@@ -124,3 +124,18 @@ test('Zurich date boundary, partial external calendar state and escaped titles',
   assert.match(full,/nur bekannte Einträge/);
   assert.doesNotMatch(full,/Keine datierten Einträge/);
 });
+
+test('explicit nonblocking Outlook entries remain calendar context but do not become the next obligation or preparation target', () => {
+  const fixed=new Date('2026-12-24T08:00:00Z');
+  const rows=[row('actual appointment',{date:day,time:'16:00',endTime:'16:30'})];
+  const free={provider:'microsoft',id:'free-note',title:'Unverbindliche Notiz',date:day,endDate:day,time:'11:00',endTime:'11:30',timeEndDate:day,busy:false};
+  const snapshot=briefingSnapshot(rows,[free],0,fixed);
+  assert.equal(snapshot.local.todayAppointment.title,'actual appointment');
+  assert.equal(snapshot.facts.days[0].appointments,1);
+  assert.deepEqual(snapshot.options.prepare?.slice(0,3),['Termin vorbereiten','planner-prepare','actual appointment']);
+  assert.doesNotMatch(homeBriefing(snapshot),/Unverbindliche Notiz/);
+  const freeOnly=briefingSnapshot([],[free],0,fixed);
+  assert.equal(freeOnly.local.todayAppointment,null);
+  assert.equal(freeOnly.facts.days[0].appointments,0);
+  assert.equal(freeOnly.options.prepare,undefined);
+});

@@ -1,7 +1,7 @@
 import { appointmentCheckIns, checkInQuestion } from './appointment-care.js';
 import { calendarRecordTitle } from './calendar-assistant.js';
 import { displayedAgenda, providers } from './connected-model.js';
-import { findLunchSlot } from './lunch.js';
+import { findLunchSlot, workdayGaps } from './lunch.js';
 import { groupWorkdays, lunchLabel } from './workday.js';
 import { icon } from './icons.js';
 import { button, empty, esc, jump, options, tag } from './ui.js';
@@ -233,16 +233,23 @@ export function dailyDetails(rows, loading, connected, { suggestions = 0, commit
   const reminders = timeline.filter(item => reminderDue(item, day)).length;
   const overdue = datedTasks.filter(item => item.date < day).length;
   const upcoming = timeline.filter(item => item.date > day);
-  const todaysItems = timeline.filter(item => item.date === day);
+  const todaysItems = timedFirst(timeline.filter(item => item.date === day));
   const meetings = new Set(['Termin', 'Gespräch', 'Arztbesuch', 'Schicht']);
-  const slot = !loading && connected.accounts && !connected.calendarLoading && !connected.calendarErrors.length &&
-    !todaysItems.some(item => item.lunch) && todaysItems.filter(item => meetings.has(item.kind) && item.external?.busy !== false).length >= 2 ?
-    findLunchSlot(timeline, day) : null;
-  const lunchNudge = slot ? '<section class="lunch-nudge panel"><span class="tile-icon positive">' + icon('sun', 20) +
+  const lunchReady = !loading && connected.accounts && !connected.calendarLoading && !connected.calendarErrors.length &&
+    !todaysItems.some(item => item.lunch) && todaysItems.filter(item => meetings.has(item.kind) && item.external?.busy !== false).length >= 2;
+  const gaps = lunchReady ? workdayGaps(agenda, day) : [];
+  const slot = lunchReady && !gaps.length ? findLunchSlot(timeline, day) : null;
+  const lunchNudge = gaps.length ? '<section class="lunch-nudge panel"><span class="tile-icon positive">' + icon('sun', 20) +
+    '</span><div><strong>Zwischen deinen Schichten</strong><p>' + esc(gaps.map(gap=>gap.time + '–' + gap.endTime).join(', ')) +
+    ' · Nicht ausdrücklich als Mittagspause eingetragen.' + (gaps.some(gap=>gap.busy) ? ' In der Lücke liegt ein Termin.' : '') +
+    (gaps.some(gap=>!gap.samePlace) ? ' Wege zwischen Arbeitsorten prüfen.' : '') + '</p></div></section>' :
+    slot ? '<section class="lunch-nudge panel"><span class="tile-icon positive">' + icon('sun', 20) +
     '</span><div><strong>Platz für deine Mittagspause</strong><p>' + esc(slot.time + '–' + slot.endTime) +
     '</p></div>' + button('Vorschlag prüfen', 'assistant-lunch', '', 'arrow') + '</section>' : '';
-  const todayPanel = panel('Heute', todaysItems.length ? todaysItems.slice(0, 4).map(item => agendaRow(item, true)).join('') :
-    empty('calendar', loading ? 'Wird synchronisiert …' : 'Heute steht nichts an'), jump('Tagesansicht', 'calendar-today'));
+  const visibleToday = todaysItems.slice(0, 4);
+  const todayPanel = panel('Heute', todaysItems.length ? visibleToday.map(item => agendaRow(item, true)).join('') :
+    empty('calendar', loading ? 'Wird synchronisiert …' : 'Heute steht nichts an'), jump(todaysItems.length > visibleToday.length ?
+      'Alle ' + todaysItems.length + ' Einträge für heute' : 'Tagesansicht', 'calendar-today'));
   const upcomingPanel = panel('Demnächst', upcoming.length ? upcomingRows(upcoming.slice(0, 3)) :
     empty('calendar', loading ? 'Wird synchronisiert …' : 'Keine bevorstehenden Einträge'), jump('Zum Kalender', 'view', 'Kalender'));
   const priorities = [
