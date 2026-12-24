@@ -6,7 +6,10 @@ const dayExpression = /\b(?:(?<isoYear>20\d{2})-(?<isoMonth>\d{1,2})-(?<isoDay>\
 const words = line => line.toLocaleLowerCase('de-CH').match(/[\p{L}]+/gu) ?? [];
 const fixedPattern = /fest(?:gelegt|e[rn]?)|bestätig|vereinbart|findet\b|erinnerung|einladung|terminbestätigung|appointment\b|confirmed|scheduled/i;
 const appointmentPattern = /\b(?:termin\w*|sprechstunde|gespräch\w*|arzt\w*|quartal\w*gespräch|sitzung|besprechung|meeting|appointment|interview|consultation|einladung|reservation)\b/i;
-const canceledPattern = /abgesagt|absage|annulliert|cancel(?:led|ed|lation)|storniert|verschoben|terminänderung|reschedul|neu vereinbaren|nicht stattfinden/i;
+const canceledPattern = /abgesagt|absage|annulliert|cancel(?:led|ed|lation)|storniert|nicht stattfinden|entfällt/i;
+const movedPattern = /verschoben|verschiebung|verlegt|terminänderung|reschedul|neu vereinbaren/i;
+// Times with an explicit zone are not necessarily Swiss local time. Request review rather than silently importing.
+const explicitZonePattern = /\b(?:UTC|GMT|CET|CEST|MEZ|MESZ|[EP]ST|[EP]DT|BST|IST|JST|AEST|AEDT)\b|(?:UTC|GMT)\s*[+-]\d{1,2}(?::?\d{2})?|\b\d{1,2}:[0-5]\d(?:\s+Uhr)?\s*[+-]\d{2}:?\d{2}\b|(?:Europe|America|Asia|Australia|Pacific)\/[A-Za-z_]+/u;
 const uncertainPattern = /\b(?:verfügbar|zeitfenster|welche uhrzeit|wann.{0,30}passen|würde.{0,20}passen|availability)\b|voraussichtlich|unverbindlich|würde.{0,40}passen|alternativ|terminvorschlag|könnten|falls.{0,40}passt|möchtest du|tentative|proposed|subject to change/i;
 const noisePattern = /\b(?:bestellung|rechnung|zahlung|lieferung|abo|newsletter|angebot|nur gültig|öffnungszeit\w*|unsubscribe|shipment|invoice|newsletter|discount|sale)\b/i;
 
@@ -140,7 +143,10 @@ export function detectAppointments({ subject = '', body = '', reference = new Da
   const complete = lines.slice(0, 24).join(' ');
   const headline = lines.slice(0, 6).join(' ');
   const eventSignal = appointmentPattern.test(headline);
-  const ambiguous = uncertainPattern.test(complete) || canceledPattern.test(complete);
+  const canceled = canceledPattern.test(complete);
+  const moved = movedPattern.test(complete);
+  const explicitZone = mode === 'mail' && explicitZonePattern.test(complete);
+  const ambiguous = uncertainPattern.test(complete) || canceled || moved || explicitZone;
   if (mode === 'mail' && !eventSignal) return [];
   if (mode === 'mail' && noisePattern.test(headline) && !fixedPattern.test(headline)) return [];
   const title = documentTitle(lines, subject);
@@ -166,9 +172,38 @@ export function detectAppointments({ subject = '', body = '', reference = new Da
         location: clean(place), evidence: clean([line, ...neighbors].join(' · '), 400),
         automatic: Boolean(when && cleanSignal && !ambiguous && dates.length === 1 && times.length === 1 &&
           (date.explicitYear || Date.parse(date.date) - Date.parse(referenceDay) <= 90 * 86400000)),
-        reviewReason: canceledPattern.test(complete) ? 'Absage oder Verschiebung' : ambiguous ? 'Termin möglicherweise unverbindlich' : !when ? 'Startzeit bitte prüfen' : '',
+        reviewReason: canceled && moved ? 'Absage oder Verschiebung – bitte prüfen' : canceled ? 'Absage – bitte prüfen' :
+          moved ? 'Terminverschiebung – bitte prüfen' : explicitZone ? 'Zeitzone bitte prüfen' :
+          ambiguous ? 'Termin möglicherweise unverbindlich' : !when ? 'Startzeit bitte prüfen' : '',
       });
     }
+  }
+  // Prefer one explicitly labelled new date/time in a rescheduling message. Never
+  // guess which of two unlabelled times is correct; those remain manual proposals.
+  // A real cancellation or conditional offer suppresses this shortcut.
+  if (mode === 'mail' && moved && !canceled && !uncertainPattern.test(complete)) {
+    const targets = new Map();
+    for (const line of lines) {
+      const marker = /\b(?:neu(?:er\s+Termin)?\s*(?:am\b|um\b|:|auf\b)|stattdessen\b|(?:verschoben|verlegt)\s+(?:wird\s+)?auf\b|(?:wird|werden|muss)\b[^.!?;\n]{1,100}?\bauf\b|rescheduled\s+to\b)\s*/iu.exec(line);
+      if (!marker) continue;
+      const suffix = line.slice(marker.index + marker[0].length);
+      const suffixDates = readDates(suffix,reference);
+      const lineDates = readDates(line,reference);
+      const fallbackDay = suffixDates.length === 0 && /\b(?:neu|stattdessen)\b/iu.test(marker[0]) && lineDates.length === 1 ? lineDates[0] : null;
+      const dates = suffixDates.length ? suffixDates : fallbackDay ? [fallbackDay] : [];
+      // A marker ending in "um" consumes the clock introducer: restore it.
+      const timeText = /(?:\bum)\s*$/iu.test(marker[0]) ? 'um ' + suffix : suffix;
+      const timeDates = readDates(timeText,reference);
+      const times = appointmentTimes(withoutDates(timeText,timeDates),mode);
+      if (dates.length !== 1 || times.length !== 1) continue;
+      const date = dates[0].date;
+      if (date < referenceDay || Date.parse(date) - Date.parse(referenceDay) > 370 * 86400000) continue;
+      const when=times[0];
+      targets.set(date + '|' + when.time, {title,date,time:when.time,endTime:when.endTime > when.time ? when.endTime : '',
+        location:clean(place),evidence:clean(line,400),automatic:false,
+        reviewReason:explicitZone ? 'Terminverschiebung – Zeitzone bitte prüfen' : 'Terminverschiebung – bitte prüfen'});
+    }
+    if (targets.size === 1) return [...targets.values()];
   }
   const result = [...candidates.values()].slice(0, 20);
   const timedDays = new Set(result.filter(row => row.time).map(row => row.date));
@@ -193,3 +228,4 @@ export function detectShifts(text, reference = new Date()) {
   }
   return [...new Map(rows.map(row => [row.date + '|' + row.time + '|' + row.endTime, row])).values()].slice(0, 31);
 }
+
