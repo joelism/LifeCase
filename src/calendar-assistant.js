@@ -1,5 +1,6 @@
 import { readDates, readTimeRanges } from '../supabase/functions/lifecase-connect/appointment-intake.js';
 import { nameOf, sectionOf, shiftDate, today, value } from './model.js';
+import { calendarInterval, calendarSpacing } from './calendar-conflicts.js';
 
 const week = ['sonntag', 'montag', 'dienstag', 'mittwoch', 'donnerstag', 'freitag', 'samstag'];
 const relativePattern = /\b(?:heute|morgen|[üu]bermorgen)\b/giu;
@@ -199,35 +200,17 @@ export function calendarRecordTitle(row) {
   return legacy ? legacy.title || 'Termin · Titel prüfen' : nameOf(row);
 }
 
-const timedKinds = new Set(['Termin', 'Gespräch', 'Arztbesuch', 'Schicht', 'Pause']);
 const minuteOf = time => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
-const startAt = (date, time) => Date.parse(date + 'T00:00:00Z') / 60000 + minuteOf(time);
-const validClock = time => typeof time === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
-
-function interval(item) {
-  if (item.state !== 'Offen' || !timedKinds.has(item.kind) || !validClock(item.time) || !item.date) return null;
-  const start = startAt(item.date, item.time);
-  if (!Number.isFinite(start)) return null;
-  const end = validClock(item.endTime) ? startAt(item.endDate || item.date, item.endTime) : NaN;
-  return { start, end: end > start ? end : start, knownEnd: end > start };
-}
 const relationStrength = { Knapp: 1, Überschneidung: 2 };
-function between(a, b) {
-  const first = a.start <= b.start ? a : b;
-  const second = a.start <= b.start ? b : a;
-  if (first.start === second.start || (first.knownEnd && second.start < first.end)) return 'Überschneidung';
-  const limit = first.knownEnd ? 15 : 30;
-  return second.start - first.end <= limit ? 'Knapp' : '';
-}
 export function markCalendarSpacing(entries) {
-  const indexed = entries.map((item, index) => ({ item, index, period: interval(item) })).filter(row => row.period)
+  const indexed = entries.map((item, index) => ({ item, index, period: calendarInterval(item) })).filter(row => row.period)
     .sort((a, b) => a.period.start - b.period.start);
   const markings = new Map();
   for (const [index, earlier] of indexed.entries()) {
     for (let next = index + 1; next < indexed.length; next++) {
       const later = indexed[next];
       if (later.period.start - earlier.period.end > 30) break;
-      const relation = between(earlier.period, later.period);
+      const relation = calendarSpacing(earlier.item, later.item);
       if (!relation) continue;
       for (const row of [earlier, later]) if (!(relationStrength[markings.get(row.index)] >= relationStrength[relation])) markings.set(row.index, relation);
     }
