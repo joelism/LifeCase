@@ -31,7 +31,7 @@ export function makeDecisionInbox(ctx) {
     loading = true;
     update();
     try {
-      const sources = await Promise.allSettled([ctx.refreshMailSuggestions(true), ctx.refreshCalendar()]);
+      const sources = await Promise.allSettled([ctx.refreshMailSuggestions(true), ctx.refreshCalendar(), ctx.refreshMailActions?.(true)]);
       if (epoch === ctx.epoch()) incomplete = sources.some(x => x.status !== 'fulfilled' || x.value === false);
     } finally {
       if (epoch === ctx.epoch()) { loading = false; update(); }
@@ -59,16 +59,18 @@ export function makeDecisionInbox(ctx) {
     const calendar = collisions.map(({first,other}) => card('Kalender · Überschneidung', first.title + ' / ' + other.title,
       '<p>' + esc(first.source + ': ' + decisionWhen(first) + ' · ' + other.source + ': ' + decisionWhen(other)) + '</p>',
       eventAction(first) + eventAction(other)));
-    const total = mailCards.length + scanCards.length + calendar.length;
+    const actions = ctx.mailActionSummary?.() || {};
+    const total = mailCards.length + scanCards.length + calendar.length + (actions.open || 0);
     const guide = '<div class="lc-review-overview"><p>Prüfe Vorschläge und Zeitkonflikte an einem Ort. Änderungen übernimmst du selbst.</p>' +
       '<div class="lc-review-counts"><span><strong>' + mailCards.length + '</strong> Mailvorschläge</span><span><strong>' +
-      scanCards.length + '</strong> Scans</span><span><strong>' + calendar.length + '</strong> Zeitkonflikte</span></div></div>';
+      scanCards.length + '</strong> Scans</span><span><strong>' + calendar.length + '</strong> Zeitkonflikte</span>' + (actions.available ? '<span><strong>' + (actions.partial ? '≥' : '') +
+      (actions.failed && !actions.open ? '–' : actions.open) + '</strong> Handlungsbedarf</span>' : '') + '</div></div>';
     return heading('Entscheidungen', button('Aktualisieren', 'decision-refresh', '', 'refresh')) +
       guide + (incomplete ? '<p class="banner">Mindestens eine Quelle konnte nicht vollständig aktualisiert werden.</p>' : '') +
       (loading ? '<p class="hint" role="status">Quellen werden aktualisiert …</p>' : '') +
       (total ? group('Mailvorschläge', mailCards, 'review-mail') + group('Zurückgestellte Scans', scanCards, 'review-scans') +
         group('Zeitkonflikte', calendar, 'review-calendar') :
-        (loading ? '' : panel('Keine offenen Entscheidungen', '<p>Neue Mailvorschläge, zurückgestellte Scans und Überschneidungen erscheinen hier.</p>')));
+        (loading || actions.failed || actions.checking ? '' : panel('Keine offenen Entscheidungen', '<p>Neue Mailvorschläge, Handlungsbedarf, zurückgestellte Scans und Überschneidungen erscheinen hier.</p>')));
   }
   function reviewScan(id) {
     const row = ctx.rows().find(r => r.id === id && isActive(r) && sectionOf(r) === 'Beweismittel' &&
