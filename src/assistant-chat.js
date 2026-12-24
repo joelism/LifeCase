@@ -5,7 +5,8 @@ import { buildDecisionInbox } from './decision-inbox-model.js';
 import { appointmentQuestion, careIdentity, suggestAppointment } from './appointment-care.js';
 import { openAppointmentDraft, readAppointmentDraft } from './appointment-dialogs.js';
 import { assistantChronicleFields, dossierEntries, findAssistantDossier, reviewChronicleDossier } from './assistant-dossiers.js';
-import { archive, records, saveIntakeRecord, saveRecord, message, userError } from './backend.js';
+import { records, saveIntakeRecord, saveIntakeRecordOutcome, saveRecord, message, userError } from './backend.js';
+import { appointmentReplayMatches, intakeReplayMessage } from './persistence-model.js';
 import { connection } from './connections-api.js';
 import { appointmentDayQuestion, calendarRecordTitle, duplicateAppointment, interpretAppointment, interpretQuickAppointment, interpretTask, interpretWorkShift, isReminderCommand } from './calendar-assistant.js';
 import { displayedAgenda, expandEvents, providers } from './connected-model.js';
@@ -170,7 +171,6 @@ export function makeAssistant(ctx, currentAccounts) {
     let saved = await saveIntakeRecord({ title: 'Mittagspause', date: candidate.date, time: candidate.time, endTime: candidate.endTime,
       kind: 'Pause', status: 'Offen', intakeSource: 'Terminassistent', intakeKey: 'lunch:' + fingerprint });
     if (epoch !== ctx.epoch()) return;
-    if (saved.archived_at) saved = await archive(saved, false);
     if (epoch !== ctx.epoch()) return;
     ctx.addRecord(saved);
     proposal = null;
@@ -230,18 +230,24 @@ export function makeAssistant(ctx, currentAccounts) {
   }
 
   async function storeAppointment(candidate, epoch, dossier = null, quick = false) {
-    const report = (reply, record = '') => {
+    const report = (reply, record = '', review = false) => {
       if (!quick) {
         lastDate = candidate.date;
         draft = null;
         add('assistant', reply, record,'Eintrag ansehen','LifeCase hat den lokal bestätigten Termin geprüft.');
       }
-      return { reply, record };
+      return { reply, record, review };
     };
     const known = await agendaFor(candidate.date);
     if (epoch !== ctx.epoch()) return;
     const found = duplicateAppointment(known.entries, candidate);
     if (found) {
+      const actual={title:found.external?.title ?? calendarRecordTitle(found.row),date:found.date,time:found.time,
+        endTime:found.endTime,endDate:found.endDate,location:found.external?.location || (found.row?value(found.row,'location'):'')};
+      if (!appointmentReplayMatches(actual,candidate)) {
+        const details=[actual.date && showDate(actual.date),actual.time,actual.endTime?'bis '+actual.endTime:'',actual.location].filter(Boolean).join(' · ');
+        return report('Ein gleichlautender Termin ist bereits vorhanden ('+details+'). Die weiteren Angaben unterscheiden sich. Bitte prüfe den bestehenden Termin; nichts wurde geändert.',found.row?.id,true);
+      }
       const linked = dossier && found.row && Array.isArray(value(found.row, 'caseIds')) ? value(found.row, 'caseIds') : [];
       if (dossier && found.row && !linked.includes(dossier.id)) {
         const updated = await saveRecord('Kalender', { ...found.row.fields, caseIds: [...linked, dossier.id] }, found.row);
@@ -253,15 +259,23 @@ export function makeAssistant(ctx, currentAccounts) {
     }
     const hash = await sha256(new Blob([JSON.stringify([candidate.date, candidate.time, candidate.title.normalize('NFKC').toLocaleLowerCase('de-CH')])]));
     if (epoch !== ctx.epoch()) return;
-    let saved = await saveIntakeRecord({ ...candidate, chatVersion: 2, kind: 'Termin', status: 'Offen', intakeKey: 'chat:' + hash, intakeSource: 'Terminassistent' });
+    let result;
+    try {
+      result=await saveIntakeRecordOutcome({ ...candidate, chatVersion: 2, kind: 'Termin', status: 'Offen', intakeKey: 'chat:' + hash, intakeSource: 'Terminassistent' });
+    } catch(error) {
+      if (epoch!==ctx.epoch()) return;
+      if (!error?.record?.id) throw error;
+      ctx.addRecord(error.record);
+      return report(intakeReplayMessage(error.record),error.record.id,true);
+    }
     if (epoch !== ctx.epoch()) return;
-    if (saved.archived_at) saved = await archive(saved, false);
-    if (epoch !== ctx.epoch()) return;
+    const saved=result.record;
+    const actual=saved.fields;
     ctx.addRecord(saved);
     const spacing = displayedAgenda([saved, ...known.originals.filter(row => row.id !== saved.id)], known.events).find(row => row.row?.id === saved.id)?.spacing;
-    const end = candidate.endTime ? '–' + (candidate.endDate ? showDate(candidate.endDate) + ' ' : '') + candidate.endTime : '';
-    let reply = '«' + nameOf(saved) + '» eingetragen.\n' + showDate(candidate.date) + ' · ' + candidate.time + end + ' Uhr.';
-    if (candidate.location && (candidate.appointmentCheckIn || quick)) reply += '\n' + candidate.location + '.';
+    const end = actual.endTime ? '–' + (actual.endDate ? showDate(actual.endDate) + ' ' : '') + actual.endTime : '';
+    let reply = '«' + nameOf(saved) + '» '+(result.created?'eingetragen.':'war bereits gespeichert.')+'\n' + showDate(actual.date) + ' · ' + actual.time + end + ' Uhr.';
+    if (actual.location && (actual.appointmentCheckIn || quick)) reply += '\n' + actual.location + '.';
     if (value(saved, 'appointmentCheckIn') === 'pending') reply += '\nIch frage nach dem Termin nochmals nach.';
     if (dossier) reply += '\nDossier «' + nameOf(dossier) + '».';
     if (spacing === 'Knapp') reply += ' Ein anderer Termin liegt knapp daneben.';
@@ -336,7 +350,7 @@ export function makeAssistant(ctx, currentAccounts) {
         if (epoch !== ctx.epoch() || !result) return;
         quickMessage = '';
         if (!form.isConnected || !dialog.open) { ctx.notify(result.reply); return; }
-        openDialog('Termin erfasst', '<p role="status">' + esc(result.reply) + '</p>',
+        openDialog(result.review?'Vorhandenen Termin prüfen':'Termin erfasst', '<p role="status">' + esc(result.reply) + '</p>',
           button('Weiterer Termin', 'capture-kind', 'Termin', 'plus') +
           (result.record ? button('Termin öffnen', 'open', result.record, 'calendar') : '') +
           button('Fertig', 'close', '', 'check', 'primary'));
@@ -367,10 +381,19 @@ export function makeAssistant(ctx, currentAccounts) {
     }
     const hash = await sha256(new Blob([JSON.stringify([fields.kind, fields.date, fields.time, fields.title.toLocaleLowerCase('de-CH'), ...(dossier ? [dossier.id] : [])])]));
     if (epoch !== ctx.epoch()) return;
-    let saved = await saveIntakeRecord({ ...fields, intakeKey: 'task-chat:' + hash, intakeSource: 'Terminassistent' });
+    let resultSave;
+    try { resultSave=await saveIntakeRecordOutcome({ ...fields, intakeKey: 'task-chat:' + hash, intakeSource: 'Terminassistent' }); }
+    catch(error) {
+      if (epoch!==ctx.epoch()) return;
+      if (!error?.record?.id) throw error;
+      ctx.addRecord(error.record);
+      add('assistant',intakeReplayMessage(error.record),error.record.id,'Eintrag ansehen','Der bereits gespeicherte Eintrag muss ausdrücklich geprüft werden.');
+      draft=null;
+      return;
+    }
     if (epoch !== ctx.epoch()) return;
-    if (saved.archived_at) saved = await archive(saved, false);
-    if (epoch !== ctx.epoch()) return;
+    const saved=resultSave.record;
+    const actual=saved.fields;
     ctx.addRecord(saved);
     if (saved.fields.status === 'Erledigt') add('assistant', '«' + nameOf(saved) + '» ist bereits als erledigt markiert.', saved.id,'Eintrag ansehen','LifeCase hat den Aufgabenstatus lokal geprüft.');
     else {
@@ -388,8 +411,8 @@ export function makeAssistant(ctx, currentAccounts) {
           reminderNote = '\nNur in LifeCase gespeichert; eine Push-Zustellung auf diesem Gerät ist nicht aktiviert oder nicht bestätigt. Unter «Erinnerungen» kannst du zeitgesteuerte Pushs für künftig neu erstellte Erinnerungen aktivieren.';
         }
       }
-      add('assistant', '«' + nameOf(saved) + '» steht ' + (fields.date ?
-        'am ' + showDate(fields.date) + (fields.time ? ' um ' + fields.time + ' Uhr' : '') + ' in deiner Planung.' :
+      add('assistant', '«' + nameOf(saved) + '» steht ' + (actual.date ?
+        'am ' + showDate(actual.date) + (actual.time ? ' um ' + actual.time + ' Uhr' : '') + ' in deiner Planung.' :
         'unter «Aufgaben ohne Datum» in «Meine Woche».') + (dossier ? '\nDossier «' + nameOf(dossier) + '».' : '') + reminderNote,
         saved.id,'Eintrag ansehen','LifeCase hat die ausdrücklich gewünschte Aufgabe lokal gespeichert.');
     }
