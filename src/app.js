@@ -12,7 +12,7 @@ import { makePlanner } from './planner.js';
 import { preparationForRow } from './planning.js';
 import { makeAssistant } from './assistant-chat.js';
 import { makeDrive } from './drive.js';
-import { disablePush, enablePush, pushEnabled, pushSupported } from './push.js';
+import { disablePush, enablePush, pushEnabled, pushSupported, setTimedPush, timedPushStatus } from './push.js';
 import { makeDaily } from './daily.js';
 import { mailReview, scanPage, shoppingPage } from './daily-views.js';
 import { makeConnections } from './connections.js';
@@ -50,6 +50,7 @@ const ctx = {
   sleepCheckIn, saveSleepMorning, owner: () => state.session?.user?.id,
   scan: mode => daily.click({scanStart:mode}), sleepSettings: () => openSleepSettings(),
   prepareAssistantRecord: row => planner.click({plannerPrepare: row.id}),
+  prepareAssistantExternal: event => planner.openExternal(event),
   authorizeMailDrafts: (provider,fallback,ready) => connected.authorize(provider,'drafts',fallback,ready),
   changeShopping: (id,change) => daily.changeList(id,change),
   importDriveFile: file => drive.importFile(file),
@@ -74,6 +75,9 @@ const drive = makeDrive(ctx, () => connected.state.accounts, () => connected.sta
 const planner = makePlanner(ctx);
 const briefing = makeDailyBriefing(ctx);
 let devicePush = false;
+let timedDevice = null;
+let timedDeviceError = false;
+let pushRefreshSerial = 0;
 let noticeTimer;
 let syncVersion = 0;
 let installPrompt;
@@ -137,6 +141,9 @@ function cleared() {
   drive.reset();
   planner.reset();
   devicePush = false;
+  timedDevice = null;
+  timedDeviceError = false;
+  ++pushRefreshSerial;
   notice.textContent = '';
   closeDialog(true);
 }
@@ -493,10 +500,48 @@ function quick() {
 }
 async function refreshPush() {
   const epoch = state.epoch;
+  const serial = ++pushRefreshSerial;
   const enabled = await pushEnabled().catch(() => false);
-  if (epoch !== state.epoch || devicePush === enabled) return;
+  const timed = await timedPushStatus().catch(() => null);
+  if (epoch !== state.epoch || serial !== pushRefreshSerial) return;
+  const changed = devicePush !== enabled || JSON.stringify(timedDevice) !== JSON.stringify(timed) || timedDeviceError !== (timed == null);
   devicePush = enabled;
-  if (state.view === 'Erinnerungen') render();
+  timedDevice = timed;
+  timedDeviceError = timed == null;
+  if (changed && state.view === 'Erinnerungen') render();
+}
+function timedDeviceControls(canPush) {
+  if (!canPush) return '';
+  const explanation = '<p>Optional: Zeitgesteuerte Push-Erinnerungen. Nur neue Erinnerungen, die du nach der Aktivierung ausdrücklich mit Datum und Uhrzeit bestätigst (zum Beispiel «Erinnere mich morgen um 15:30, Formular abgeben»). Bereits gespeicherte Einträge werden nicht nachträglich versendet. Die Zustellung kann sich um einige Minuten oder durch das Gerät verzögern; auf dem Sperrbildschirm stehen keine privaten Details.</p>';
+  if (!devicePush) return explanation + '<p class="hint">Aktiviere zuerst die allgemeinen Push-Erinnerungen auf diesem Gerät.</p>';
+  if (!timedDevice) return explanation + '<p role="status">' + (timedDeviceError ? 'Der serverseitige Status konnte nicht bestätigt werden.' : 'Der serverseitige Status wird geprüft.') + '</p>' +
+    (timedDeviceError ? button('Status erneut prüfen', 'push-timed-refresh', '', 'refresh') : '');
+  if (!timedDevice.subscribed) return explanation + '<p>Die lokale Push-Registrierung ist dem Server für dieses Konto nicht bekannt. Erneuere sie, bevor du zeitgesteuerte Erinnerungen aktivierst.</p>' +
+    button('Push-Registrierung erneuern', 'push-enable', '', 'bell');
+  return explanation + '<p><strong>Zeitgesteuerte Pushs auf diesem Gerät: ' + (timedDevice.enabled ? 'Aktiv' : 'Ausgeschaltet') + '</strong></p>' +
+    button(timedDevice.enabled ? 'Zeitgesteuerte Erinnerungen deaktivieren' : 'Zeitgesteuerte Erinnerungen aktivieren',
+      timedDevice.enabled ? 'push-timed-disable' : 'push-timed-enable', '', 'bell', timedDevice.enabled ? '' : 'primary');
+}
+function reviewTimedPush(enabled) {
+  openDialog(enabled ? 'Zeitgesteuerte Pushs aktivieren?' : 'Zeitgesteuerte Pushs deaktivieren?',
+    '<p>' + (enabled ? 'Nur neu bestätigte, ausdrücklich mit Uhrzeit angelegte Erinnerungen können ab jetzt Pushs auf diesem Gerät auslösen. Alte Einträge werden nicht nachträglich versendet. Der bestehende Tagesbrief und Dokumentablauf-Push bleiben unverändert.' :
+      'Es werden keine weiteren zeitgesteuerten Pushs auf diesem Gerät versendet. Bereits an den Push-Dienst gesendete Meldungen können noch erscheinen. Deine Einträge, der Tagesbrief und die Dokumentablauf-Pushs bleiben unverändert.') + '</p>',
+    button('Abbrechen', 'close') + button(enabled ? 'Jetzt aktivieren' : 'Jetzt deaktivieren', 'push-timed-confirm', enabled ? 'on' : 'off', 'check', 'primary'));
+}
+async function changeTimedDevice(control, enabled) {
+  control.disabled = true;
+  const epoch = state.epoch;
+  ++pushRefreshSerial;
+  try {
+    const result = await setTimedPush(enabled);
+    if (epoch !== state.epoch) return;
+    timedDevice = result; timedDeviceError = false;
+    closeDialog();
+    render();
+    notify(enabled ? 'Zeitgesteuerte Pushs sind für neue Erinnerungen auf diesem Gerät aktiviert.' : 'Zeitgesteuerte Pushs auf diesem Gerät deaktiviert.');
+  } catch (error) {
+    if (epoch === state.epoch) { timedDevice = null; timedDeviceError = true; notify(message(error)); }
+  } finally { control.disabled = false; }
 }
 function reminderPage() {
   const all = calendarEntries(state.rows);
@@ -516,17 +561,20 @@ function reminderPage() {
     panel('Auf diesem Gerät', '<div class="panel-body settings-content"><p>' + (canPush ?
       'LifeCase meldet den Ablauf von Rezepten und Arztzeugnissen einen Kalendermonat vorher. Zusätzlich erhältst du um 08:00 Uhr einen Hinweis auf deinen Tagesbrief. Push-Nachrichten zeigen keine privaten Details.' :
       'Auf dem iPhone kannst du Push aktivieren, wenn du LifeCase in Safari zum Home-Bildschirm hinzufügst und es von dort öffnest.') + '</p>' +
-      (pushAction ? '<div class="actions">' + pushAction + '</div>' : '') + '</div>');
+      (pushAction ? '<div class="actions">' + pushAction + '</div>' : '') + timedDeviceControls(canPush) + '</div>');
 }
 async function changePush(control, enabled) {
   control.disabled = true;
   const epoch = state.epoch;
+  ++pushRefreshSerial;
   try {
     if (enabled) await enablePush();
     else await disablePush();
     if (epoch === state.epoch) {
       devicePush = enabled;
+      timedDevice = null; timedDeviceError = false;
       render();
+      refreshPush();
       notify(enabled ? 'Push-Erinnerungen auf diesem Gerät aktiviert.' : 'Push-Erinnerungen auf diesem Gerät deaktiviert.');
     }
   } catch (error) { if (epoch === state.epoch) notify(message(error)); }
@@ -616,6 +664,9 @@ document.addEventListener('click', async event => {
   else if ('careCheckIn' in action) openAppointmentCheckIn(action.careCheckIn, ctx);
   else if ('assistant' in action || 'assistantLunch' in action) assistant.open('assistantLunch' in action);
   else if ('pushEnable' in action || 'pushDisable' in action) await changePush(target, 'pushEnable' in action);
+  else if ('pushTimedRefresh' in action) await refreshPush();
+  else if ('pushTimedEnable' in action || 'pushTimedDisable' in action) reviewTimedPush('pushTimedEnable' in action);
+  else if ('pushTimedConfirm' in action) await changeTimedDevice(target, action.pushTimedConfirm === 'on');
   else if ('workday' in action) {
     const workday = shiftWorkdays(calendarEntries(state.rows)).find(item => item.row.id === action.workday);
     if (!workday) return;
