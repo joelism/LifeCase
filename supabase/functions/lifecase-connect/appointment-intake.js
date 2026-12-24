@@ -6,7 +6,7 @@ const dayExpression = /\b(?:(?<isoYear>20\d{2})-(?<isoMonth>\d{1,2})-(?<isoDay>\
 const words = line => line.toLocaleLowerCase('de-CH').match(/[\p{L}]+/gu) ?? [];
 const fixedPattern = /fest(?:gelegt|e[rn]?)|bestätig|vereinbart|findet\b|erinnerung|einladung|terminbestätigung|appointment\b|confirmed|scheduled/i;
 const appointmentPattern = /\b(?:termin\w*|sprechstunde|gespräch\w*|arzt\w*|quartal\w*gespräch|sitzung|besprechung|meeting|appointment|interview|consultation|einladung|reservation)\b/i;
-const canceledPattern = /abgesagt|absage|annulliert|cancel(?:led|ed|lation)|storniert|nicht stattfinden|entfällt/i;
+const canceledPattern = /abgesagt|absage|annulliert|cancel(?:led|ed|lation)|storniert|nicht stattfinden|entfällt|fällt\s+aus|findet\s+(?:nicht|kein(?:e[rsn]?)?)\b[\s\S]{0,130}?\bstatt\b/i;
 const movedPattern = /verschoben|verschiebung|verlegt|terminänderung|reschedul|neu vereinbaren/i;
 // Times with an explicit zone are not necessarily Swiss local time. Request review rather than silently importing.
 const explicitZonePattern = /\b(?:UTC|GMT|CET|CEST|MEZ|MESZ|[EP]ST|[EP]DT|BST|IST|JST|AEST|AEDT)\b|(?:UTC|GMT)\s*[+-]\d{1,2}(?::?\d{2})?|\b\d{1,2}:[0-5]\d(?:\s+Uhr)?\s*[+-]\d{2}:?\d{2}\b|(?:Europe|America|Asia|Australia|Pacific)\/[A-Za-z_]+/u;
@@ -94,8 +94,25 @@ function administrativeDate(text,match) {
   const tail=after.split(/(?<=[.!?])\s+(?=\p{Lu})|\n|[;|]/u)[0];
   if(!/\b(?:bis(?:\s+spätestens)?(?:\s+(?:zum|am|dem))?|spätestens(?:\s+(?:am|bis|zum))?|ab(?:\s+(?:dem|am))?|vor(?:\s+dem)?)\s*$/iu.test(lead))return false;
   const clause=lead+' '+tail;
-  return /\b(?:fragen|anliegen|rückmeldung\w*|antwort\w*|antworten|einreichen|einsenden|unterlagen|dokumente|formular\w*|zuständig\w*|bezugsperson\w*|ansprechperson\w*|kontakt\w*|richten|frist|korrespondenz|rechnung\w*)\b/iu.test(clause)
+  return /\b(?:fragen|anliegen|rückmeldung\w*|antwort\w*|antworten|einreichen|einsenden|unterlagen|dokumente|formular\w*|zuständig\w*|bezugsperson\w*|ansprechperson\w*|kontakt\w*|richten|frist|korrespondenz|rechnung\w*|teilnahme|anmeldung|rsvp)\b/iu.test(clause)
     && !/\b(?:termin|gespräch|sitzung|meeting)\b[^.!?;]{0,28}\b(?:dauert|findet|läuft|stattfindet|verschoben|verlegt)\b/iu.test(clause);
+}
+function maskAdministrativeClauses(line,reference) {
+  const dates=readDates(line,reference), administrative=dates.filter(match=>administrativeDate(line,match));
+  let masked=line;
+  for(const match of administrative){
+    const before=line.slice(0,match.index),after=line.slice(match.index+match.length);
+    const separators=/(?<=[.!?])\s+(?=\p{Lu})|\n|[;|]/gu;
+    const boundaries=[...before.matchAll(separators)];
+    const left=boundaries.at(-1);
+    const start=left?left.index+left[0].length:0;
+    const right=[...after.matchAll(separators)][0];
+    const end=right?match.index+match.length+right.index:line.length;
+    // Do not mask the actual appointment if two dates share the same clause.
+    if(dates.some(other=>other.index>=start&&other.index<end&&!administrative.includes(other)))continue;
+    masked=masked.slice(0,start)+' '.repeat(end-start)+masked.slice(end);
+  }
+  return masked;
 }
 export function isAdministrativeMailDate(evidence,date,reference=new Date()) {
   const body=String(evidence||'');
@@ -241,8 +258,9 @@ export function detectAppointments({ subject = '', body = '', reference = new Da
   const lines = locationText(body);
   if (subject) lines.unshift(clean(subject, 250));
   const referenceDay = swissDay.format(reference);
-  const complete = lines.slice(0, 24).join(' ');
-  const headline = lines.slice(0, 6).join(' ');
+  const eventLines=mode==='mail'?lines.map(line=>maskAdministrativeClauses(line,reference)):lines;
+  const complete = eventLines.slice(0, 24).join(' ');
+  const headline = eventLines.slice(0, 6).join(' ');
   const eventSignal = appointmentPattern.test(headline);
   const canceled = canceledPattern.test(complete);
   const moved = movedPattern.test(complete);
@@ -256,13 +274,13 @@ export function detectAppointments({ subject = '', body = '', reference = new Da
     const allDates = readDates(line, reference);
     const dates = mode==='mail'?allDates.filter(match=>!administrativeDate(line,match)):allDates;
     if (!dates.length) continue;
-    const base = withoutDates(line, allDates);
+    const base = withoutDates(eventLines[index], allDates);
     const immediate = appointmentTimes(base, mode);
     const neighbors = !immediate.length && dates.length === 1 ? [lines[index + 1], lines[index - 1]]
       .filter(text => text && !readDates(text, reference).length && appointmentTimes(text, mode).length) : [];
     const times = immediate.length ? immediate : [...new Map(neighbors.flatMap(text => appointmentTimes(text, mode))
       .map(item => [item.time + '|' + item.endTime, item])).values()];
-    const localLine = [lines[index - 1], line, lines[index + 1]].filter(Boolean).join(' ');
+    const localLine = [eventLines[index - 1], eventLines[index], eventLines[index + 1]].filter(Boolean).join(' ');
     const place = locationSource(lines,index,reference);
     const cleanSignal = eventSignal && explicitConfirmation.test(headline + ' ' + localLine);
     for (const [position, date] of dates.entries()) {

@@ -74,9 +74,9 @@ export function exactMailEvent(a,b) {
 export function activeMailSuggestions(suggestions = [], day = swissToday()) {
   return suggestions.filter(item=>item?.id && item.details?.title && isDate(item.details.date) &&
     (!day || item.details.date >= day) &&
-    // Legacy false suggestions with no recognized appointment time can be
+    // Legacy false suggestions can be
     // hidden without deleting their source evidence.
-    (isClock(item.details.time) || !isAdministrativeMailDate(item.details.evidence,item.details.date)));
+    !isAdministrativeMailDate(item.details.evidence,item.details.date));
 }
 
 // The automatic ingestion RPC creates calendar records without a suggestion;

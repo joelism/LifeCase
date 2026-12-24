@@ -203,3 +203,30 @@ test('a change of contact person or reply deadline in an invitation is not a sec
   assert.equal(isAdministrativeMailDate('Ihr Termin ist am 10.01.2027.', '2027-01-10',reference),false);
   assert.equal(isAdministrativeMailDate(note,'2027-02-25',reference),false);
 });
+
+test('timed contact and RSVP cutoff dates are not appointments; confirmed appointment alongside them stays automatic',()=>{
+  const reference=new Date('2026-12-24T11:39:04Z');
+  const contact='Für Fragen steht Ihnen das Sekretariat bis zum 10. Januar 2027 um 17:00 Uhr zur Verfügung.';
+  const rsvp='Bitte bestätigen Sie Ihre Teilnahme bis zum 10. Januar 2027 um 17:00 Uhr.';
+  const lookup=body=>detectAppointments({subject:'Einladung zum Gespräch',body,reference});
+  assert.deepEqual(lookup(contact),[]);
+  for(const cutoff of [contact,rsvp]){
+    for(const separator of ['\n',' ']){
+      const rows=lookup('Unser Gespräch findet am 18. Januar 2027 um 15:00 Uhr statt.'+separator+cutoff);
+      assert.deepEqual(rows.map(x=>[x.date,x.time,x.automatic]),[['2027-01-18','15:00',true]]);
+    }
+  }
+});
+test('negated meetings and elapsed starts never auto-create a positive appointment',async()=>{
+  const reference=new Date('2026-12-24T11:39:04Z');
+  const lookup=body=>detectAppointments({subject:'Termin',body,reference});
+  for(const text of ['Am 18. Januar 2027 um 15:00 Uhr findet kein Gespräch statt.','Unser Gespräch findet nicht am 18. Januar 2027 um 15:00 Uhr statt.']){
+    const [row]=lookup(text);assert.equal(row.automatic,false);assert.match(row.reviewReason,/Absage/);
+  }
+  const {guardAutomaticMail}=await import('../supabase/functions/lifecase-connect/mail-poll.js');
+  let calls=0;
+  const candidate={title:'Termin',date:'2026-12-24',time:'10:00',automatic:true};
+  const late=await guardAutomaticMail(candidate,async()=>{calls++;return []},reference);
+  assert.equal(late.automatic,false);assert.equal(calls,0);
+  assert.equal((await guardAutomaticMail({...candidate,endTime:'13:00'},async()=>[],reference)).automatic,true);
+});

@@ -5,6 +5,7 @@ import { recordMailActions } from './mail-action-intake.js';
 
 const hour = 3600000;
 const swissDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Zurich', dateStyle: 'short' });
+const swissClock=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const pageSize = 24;
 const sha = async value => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)))]
   .map(byte => byte.toString(16).padStart(2, '0')).join('');
@@ -59,8 +60,11 @@ export function externalAppointmentReviewReason(candidate, events) {
   }
   return '';
 }
-export async function guardAutomaticMail(candidate, calendarForDay) {
+export async function guardAutomaticMail(candidate, calendarForDay,now=new Date()) {
   if(!candidate.automatic)return candidate;
+  const day=swissDay.format(now),time=swissClock.format(now);
+  if(candidate.date<day || candidate.date===day && candidate.time<time && (!clock.test(candidate.endTime||'') || candidate.endTime<=time))
+    return {...candidate,automatic:false,reviewReason:'Terminzeit bereits vergangen – bitte prüfen'};
   let reason='';
   try {
     const events=await calendarForDay(candidate.date);
