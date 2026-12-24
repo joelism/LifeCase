@@ -2,6 +2,7 @@ import { calendarRecordTitle } from './calendar-assistant.js';
 import { displayedAgenda } from './connected-model.js';
 import { calendarContinuation, calendarDayEntries, calendarOccurrenceKey } from './calendar-conflicts.js';
 import { groupWorkdays } from './workday.js';
+import { preparationRecords } from './preparation-links.js';
 import { isActive, linksOf, nameOf, sectionOf, shiftDate, today, value } from './model.js';
 
 export const planningKinds = ['Aufgabe', 'Frist', 'Wiedervorlage'];
@@ -34,7 +35,7 @@ export function preparationSource(item) {
     const event = item.external;
     if (event.lifeCasePause) return null;
     return { key: ['external', event.provider, event.id, event.originalDate || event.date].join('|'),
-      date: event.originalDate || event.date, time: event.time || '', title: event.title, source: event.provider, row: null };
+      date: event.originalDate || event.date, time: event.originalTime ?? event.time ?? '', title: event.title, source: event.provider, row: null };
   }
   return { key: 'row|' + item.row.id, date: value(item.row, 'date'), time: value(item.row, 'time'),
     title: calendarRecordTitle(item.row), row: item.row, source: '' };
@@ -48,12 +49,12 @@ export function preparationForRow(row) {
 }
 
 export function preparationContext(rows, source, prep) {
-  const caseIds = new Set([...idsOf(source.row, 'caseIds'), ...idsOf(prep, 'caseIds')]);
-  const context = rows.filter(row => isActive(row) && (caseIds.has(row.id) || idsOf(row, 'caseIds').some(id => caseIds.has(id))));
-  const docIds = new Set([...(source.row ? linksOf(source.row) : []), ...(prep ? linksOf(prep) : []), ...context.flatMap(linksOf)]);
+  const {cases, scoped} = preparationRecords(rows, source, prep);
+  const caseIds = new Set(cases.map(row=>row.id));
+  const docIds = new Set([...(source.row ? linksOf(source.row) : []), ...(prep ? linksOf(prep) : []), ...cases.flatMap(linksOf), ...scoped.flatMap(linksOf)]);
   const documents = rows.filter(row => isActive(row) && ['Beweismittel','Arztzeugnisse','Rezepte'].includes(sectionOf(row)) &&
     (docIds.has(row.id) || idsOf(row, 'caseIds').some(id => caseIds.has(id))));
-  return { caseIds: [...caseIds], documents: documents.slice(0, 8) };
+  return { caseIds: [...caseIds], documents: documents.slice(0, 8), documentCount:documents.length };
 }
 
 export function followUpDefaults(row) {
