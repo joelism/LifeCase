@@ -33,6 +33,13 @@ function wallInstants(day, time) {
   return result;
 }
 
+// A timer needs a single real instant. In the autumn repeated hour and the
+// spring gap we ask for a different local time instead of guessing an offset.
+export function uniqueSwissInstant(day, time) {
+  const possibilities = wallInstants(day, time);
+  return possibilities.length === 1 ? possibilities[0] * 60000 : null;
+}
+
 // Proposals have no state/kind yet; genuine agenda items do.
 export function calendarBlocking(item) {
   return Boolean(item && (item.state == null || item.state === 'Offen') &&
