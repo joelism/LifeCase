@@ -1,4 +1,5 @@
 import { db, downloadBlob, get, userError } from './backend.js';
+import { providerCacheIdentity } from './provider-cache.js';
 import { connection } from './connections-api.js';
 import { errorAt, openDialog } from './editor.js';
 import { BUCKET, sha256 } from './model.js';
@@ -23,8 +24,9 @@ async function selectedTexts(source) {
   if (!available(source)) throw userError('Diese Quelle ist für die Analyse zu gross oder nicht herunterladbar.');
   const f=source.file;
   const mime=f ? f.mime_type : (source.drive?.mime ?? source.local?.type);
+  if(source.drive?.sourceIdentity) { const status=await connection('status'); if(providerCacheIdentity(status.accounts,'drive')!==source.drive.sourceIdentity) throw userError('Google Drive wurde neu verbunden. Wähle die Datei erneut.'); }
   const blob = source.local ?? (f ? get(await db.storage.from(BUCKET).download(f.path)) :
-    await connection('drive-file',{provider:'drive',id:source.drive.id},true));
+    await connection('drive-file',{provider:'drive',id:source.drive.id,...(source.drive.sourceAccount?{account:source.drive.sourceAccount}:{})},true));
   if (blob.size > evidenceLimit) throw userError('Diese Quelle ist grösser als 10 MB.');
   if (f?.sha256 && await sha256(blob) !== f.sha256) throw userError('Die Datei stimmt nicht mit der gespeicherten Prüfsumme überein.');
   const label=source.label;
