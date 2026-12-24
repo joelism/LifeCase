@@ -29,19 +29,25 @@ self.addEventListener('fetch', event => {
 });
 
 self.addEventListener('push', event => {
-  let kind;
-  try { kind = event.data?.json()?.kind; } catch { return; }
-  if (kind !== 'expiry' && kind !== 'briefing') return;
+  let payload;
+  try { payload = event.data?.json(); } catch { return; }
+  const kind = payload?.kind;
+  const timed = kind === 'timed-reminder' && typeof payload.notificationId === 'string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(payload.notificationId);
+  if (kind !== 'expiry' && kind !== 'briefing' && !timed) return;
   const briefing = kind === 'briefing';
-  event.waitUntil(self.registration.showNotification(briefing ? 'LifeCase · Guten Morgen' : 'LifeCase · Ablauferinnerung', {
-    body: briefing ? 'Öffne LifeCase für deinen heutigen Tagesbrief.' : 'Ein Dokument läuft demnächst ab. Öffne LifeCase für die Einzelheiten.',
+  event.waitUntil(self.registration.showNotification(timed ? 'LifeCase · Erinnerung' : briefing ? 'LifeCase · Guten Morgen' : 'LifeCase · Ablauferinnerung', {
+    body: timed ? 'Eine deiner Erinnerungen ist fällig. Öffne LifeCase für die Einzelheiten.' :
+      briefing ? 'Öffne LifeCase für deinen heutigen Tagesbrief.' : 'Ein Dokument läuft demnächst ab. Öffne LifeCase für die Einzelheiten.',
     icon: new URL('icon-192.png', root).href,
-    tag: briefing ? 'lifecase-daily-briefing' : 'lifecase-document-expiry',
+    tag: timed ? 'lifecase-timed-' + payload.notificationId.toLowerCase() : briefing ? 'lifecase-daily-briefing' : 'lifecase-document-expiry',
+    ...(timed ? { renotify: false } : {}),
   }));
 });
 self.addEventListener('notificationclick', event => {
   const briefing = event.notification.tag === 'lifecase-daily-briefing';
-  if (!briefing && event.notification.tag !== 'lifecase-document-expiry') return;
+  const timed = /^lifecase-timed-[0-9a-f-]{36}$/i.test(event.notification.tag);
+  if (!briefing && !timed && event.notification.tag !== 'lifecase-document-expiry') return;
   event.notification.close();
   event.waitUntil((async () => {
     const pages = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
