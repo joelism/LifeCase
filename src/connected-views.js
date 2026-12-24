@@ -1,4 +1,5 @@
 import { icon } from './icons.js';
+import { contextSuggestions } from './context-suggestions.js';
 import { isActive, nameOf, sectionOf, shiftDate, showDate, showTimestamp, today } from './model.js';
 import { measures, preferredHealthDays } from './health-data.js';
 import { providers } from './connected-model.js';
@@ -101,11 +102,17 @@ export function mailboxView(state) {
 }
 
 export function mailDetail(mail, rows) {
-  const dossiers = rows.filter(row => isActive(row) && sectionOf(row) === 'Fälle').sort((a, b) => nameOf(a).localeCompare(nameOf(b), 'de-CH'));
+  const suggestion = contextSuggestions(rows, {subject:mail.subject,sender:mail.sender});
+  const matches = new Set(suggestion.matches.map(row => row.id));
+  const dossiers = [...suggestion.pool].sort((a,b) => Number(matches.has(b.id))-Number(matches.has(a.id)) ||
+    nameOf(a).localeCompare(nameOf(b), 'de-CH'));
+  const rationale = suggestion.suggested ? note('Vorschlag: ' + suggestion.reason + ' Prüfe die Auswahl vor dem Speichern.') :
+    suggestion.ambiguous ? note('Mehrere Dossiers kommen infrage. Wähle das passende selbst.') :
+    suggestion.closedOnly ? note('Das passende Dossier ist abgeschlossen. Wähle bewusst, ob du es weiter verwendest.') : '';
   return '<div class="mail-meta">' + providerBadge(mail.provider) + '<div><strong>' + esc(mail.sender) + '</strong>' +
     '<span>' + esc(showTimestamp(mail.date)) + '</span></div></div><p class="lc-eyebrow">Nachricht</p><div class="mail-content">' + esc(mail.text || 'Kein Text in der Vorschau.') + '</div><p class="lc-eyebrow">Im Dossier ablegen</p>' +
-    '<label class="input-wrap">Dossier<select name="caseId" required>' + options([['', 'Dossier auswählen'], ...dossiers.map(row => [row.id, nameOf(row)])], '') +
-    '</select></label>' + (!dossiers.length ? note('Lege zuerst im Bereich Fälle ein Dossier an.') : '') +
+    '<label class="input-wrap">Dossier<select name="caseId" required>' + options([['', 'Dossier auswählen'], ...dossiers.map(row => [row.id, nameOf(row)])], suggestion.suggested) +
+    '</select></label>' + rationale + (!dossiers.length ? note('Lege zuerst im Bereich Fälle ein Dossier an.') : '') +
     '<label class="check"><input type="checkbox" name="original" checked> Originalnachricht als .eml speichern</label>' +
     (mail.attachments.length ? '<fieldset class="links-control input-wrap"><legend>Anhänge separat speichern</legend><div class="link-options">' +
       mail.attachments.map(file => '<label class="check"><input type="checkbox" name="attachments" value="' + esc(file.id) + '"' +
