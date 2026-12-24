@@ -183,7 +183,7 @@ function tomorrowOnHome(tomorrow, entries) {
 // Timed entries lead; undated times and all-day items follow in their existing order.
 const timedFirst = items => [...items.filter(item => item.time), ...items.filter(item => !item.time)];
 
-export function dashboard(rows, loading, connected, { name = '', suggestions = 0, tomorrow, sleep = '', briefing = '' } = {}) {
+export function dashboard(rows, loading, connected, { name = '', suggestions = 0, mailActions = {}, tomorrow, sleep = '', briefing = '' } = {}) {
   const day = today();
   const active = rows.filter(isActive);
   const agenda = groupWorkdays(displayedAgenda(active, connected.events)).filter(item => item.state === 'Offen');
@@ -199,8 +199,12 @@ export function dashboard(rows, loading, connected, { name = '', suggestions = 0
   const waiting = loading || connected.calendarLoading;
   const status = waiting ? 'Dein Tagesplan wird geladen …' : connected.calendarErrors.length ?
     'Der externe Kalender konnte nicht geladen werden.' : 'Heute steht nichts an.';
-  const alert = suggestions ? '<div class="focus-review">' + icon('tasks', 17) +
-    jump(suggestions === 1 ? '1 Terminvorschlag prüfen' : suggestions + ' Terminvorschläge prüfen', 'view', 'Entscheidungen') + '</div>' : '';
+  const alertLabels = [
+    suggestions ? (suggestions === 1 ? '1 Terminvorschlag' : suggestions + ' Terminvorschläge') : '',
+    mailActions.open ? ((mailActions.partial?'Mindestens ':'') + mailActions.open + (mailActions.open===1?' E-Mail-Aufgabe':' E-Mail-Aufgaben')) : '',
+  ].filter(Boolean);
+  const alert = alertLabels.length ? '<div class="focus-review">' + icon('tasks',17) +
+    jump(alertLabels.join(' · ') + ' prüfen','view','Entscheidungen') + '</div>' : '';
   const brief = briefing || (waiting ? '<section class="daily-briefing is-loading" role="status"><p>Dein Tagesbrief wird geladen …</p></section>' : '');
   const tomorrowItems = tomorrow ? timedFirst(agenda.filter(item => item.date === tomorrow.date && item.kind !== 'Schicht')) : [];
   return '<header class="home-head"><div><h1>Heute</h1><p><time datetime="' + esc(day) + '">' + esc(dayHeading.format(new Date())) + '</time>' +
@@ -215,7 +219,7 @@ export function dashboard(rows, loading, connected, { name = '', suggestions = 0
     (tomorrow || sleep ? '<div class="home-insights">' + sleep + tomorrowOnHome(tomorrow, tomorrowItems) + '</div>' : '') + '</div>';
 }
 
-export function dailyDetails(rows, loading, connected, { suggestions = 0, commitments = {}, briefing = '', sleep = '' } = {}) {
+export function dailyDetails(rows, loading, connected, { suggestions = 0, commitments = {}, mailActions = {}, briefing = '', sleep = '' } = {}) {
   const day = today();
   const active = rows.filter(isActive);
   const openCases = active.filter(row => sectionOf(row) === 'Fälle' && value(row, 'status') !== 'Abgeschlossen').length;
@@ -242,6 +246,7 @@ export function dailyDetails(rows, loading, connected, { suggestions = 0, commit
     ['Fällige Erinnerungen', reminders, 'bell', 'rose', 'Erinnerungen|'],
     [overdue ? 'Überfällige Aufgaben' : 'Offene Aufgaben', overdue || datedTasks.length + undated, 'tasks', overdue ? 'amber' : '', 'Meine Woche|'],
     ['Offene Terminvorschläge', suggestions, 'mail', '', 'Entscheidungen|'],
+    [mailActions.partial ? 'E-Mail-Aufgaben prüfen (mindestens)' : 'E-Mail-Aufgaben prüfen', mailActions.open || 0, 'tasks', 'amber', 'Entscheidungen|'],
     [commitments.partial ? 'Fällige Zusagen (mindestens)' : 'Fällige Zusagen', (commitments.due || 0) + (commitments.overdue || 0), 'tasks', 'amber', 'Entscheidungen|'],
     ['Offene Fälle', openCases, 'folder', '', 'Fälle|offen'],
   ].filter(([, count]) => count > 0);
