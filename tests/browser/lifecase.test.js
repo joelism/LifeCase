@@ -59,6 +59,12 @@ async function fixture(t,installed=false,agendaFixture=false,homeFixture=null) {
     {...baseRecord,id:'31000000-0000-4000-8000-000000000002',section:'Beweismittel',fields:{title:'Verknüpfte Unterlage DEMO',caseIds:[caseId]}},
     {...baseRecord,id:'31000000-0000-4000-8000-000000000003',section:'Beweismittel',fields:{title:'Andere Unterlage DEMO',caseIds:[cases[1].id]}},
     {...baseRecord,id:'31000000-0000-4000-8000-000000000004',section:'Kalender',fields:{title:'Aufgabe ohne Datum DEMO',kind:'Aufgabe',status:'Offen',date:'',caseIds:[caseId]}},
+    {...baseRecord,id:'31000000-0000-4000-8000-000000000005',section:'Kalender',
+      fields:{title:'Arzttermin DEMO',kind:'Termin',status:'Offen',date:'2026-12-07',time:'09:00',endTime:'09:30'}},
+    {...baseRecord,id:'31000000-0000-4000-8000-000000000006',section:'Kalender',
+      fields:{title:'Arbeit kommende Woche',kind:'Schicht',status:'Offen',date:'2026-12-07',time:'08:00',endTime:'12:00'}},
+    {...baseRecord,id:'31000000-0000-4000-8000-000000000007',section:'Kalender',
+      fields:{title:'Nicht in dieser Kalenderwoche',kind:'Termin',status:'Offen',date:'2026-12-14',time:'09:00',endTime:'10:00'}},
   ] : [];
   const farFuture=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'}).format(new Date(Date.now()+120*86400000));
   const future = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',dateStyle:'short'})
@@ -865,6 +871,32 @@ test('remaining-day and future-next question handle Swiss midnight and do not in
   assert.equal(f.AI.length,0);
   assert.deepEqual(f.assistantWrites,[]);
   assert.deepEqual(f.calendarWrites,[]);
+  assert.deepEqual(f.errors,[]);
+});
+
+test('Swiss weekly scope, next doctor and concrete overlap answers in mobile chat use only local calendar sources',async t=>{
+  const f=await fixture(t,false,'context-queries','confirmed');
+  const page=f.page;
+  await f.ask('Wann ist mein nächster Arzttermin?');
+  const doctor=page.getByText(/Nächster bekannter Arzttermin bis/).first();
+  await doctor.waitFor();
+  assert.match(await doctor.innerText(),/07.12.2026.*09:00.*Arzttermin DEMO/);
+  assert.doesNotMatch(await doctor.innerText(),/Standortgespräch|Arbeit kommende Woche/);
+  const ask=async text=>{await page.getByRole('textbox',{name:'Deine Nachricht'}).fill(text);await page.getByRole('button',{name:'Nachricht senden'}).click();};
+  await ask('Wann arbeite ich nächste Woche?');
+  const work=page.getByText(/07.12.2026 bis 13.12.2026.*Deine eingetragenen Arbeitsschichten/s).first();
+  await work.waitFor();
+  assert.match(await work.innerText(),/08:00 bis 12:00.*Arbeit kommende Woche/);
+  assert.doesNotMatch(await work.innerText(),/Filiale Morgen|Arzttermin DEMO/);
+  await ask('Welche Termine überschneiden sich nächste Woche?');
+  const overlap=page.getByText(/Überschneidung: .*Arbeit kommende Woche.*Arzttermin DEMO/).first();
+  await overlap.waitFor();
+  assert.match(await overlap.innerText(),/1 bekannte Zeitkonflikte/);
+  assert.doesNotMatch(await overlap.innerText(),/Nicht in dieser Kalenderwoche/);
+  assert.equal(f.AI.length,0);
+  assert.deepEqual(f.assistantWrites,[]);
+  assert.deepEqual(f.calendarWrites,[]);
+  assert.deepEqual(f.decisionWrites,[]);
   assert.deepEqual(f.errors,[]);
 });
 

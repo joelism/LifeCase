@@ -97,11 +97,11 @@ export function automaticMailAppointments(rows, reviewedKeys, now = new Date()) 
   return recentMailAppointments(rows,now).filter(row=>!reviewedKeys.has(row.fields.intakeKey));
 }
 
-export function buildDecisionInbox({ rows = [], external = [], suggestions = [], today } = {}) {
+export function buildDecisionInbox({ rows = [], external = [], suggestions = [], today, through } = {}) {
   const agenda = [...new Map(displayedAgenda(rows, external).filter(e => e.state === 'Offen' &&
     blockingKinds.has(e.kind) && isDate(e.date)).map(e => [eventId(e),eventData(e)])).values()]
     .sort((a,b)=>(a.date + (a.time || '00:00')).localeCompare(b.date + (b.time || '00:00')));
-  const mail = activeMailSuggestions(suggestions,today || '').map(item => {
+  const mail = activeMailSuggestions(suggestions,today || '').filter(item=>!through||item.details.date<=through).map(item => {
     const d = item.details;
     const proposal = {date:d.date,time:d.time,endTime:d.endTime,endDate:d.endDate};
     const matches = agenda.map(event => mailEventMatch(event,item)).filter(Boolean)
@@ -116,9 +116,11 @@ export function buildDecisionInbox({ rows = [], external = [], suggestions = [],
   for (let i=0;i<agenda.length;i++) {
     const first=agenda[i];
     if (today && (first.endDate || first.date) < today) continue;
+    if (through && first.date > through) break;
     for (let j=i+1;j<agenda.length;j++) {
       const other=agenda[j];
-      if (other.date > (first.endDate || first.date)) break;
+      if (other.date > (first.endDate || first.date) || through && other.date > through) break;
+      if (today && (other.endDate || other.date) < today) continue;
       if (first.date === other.date && first.time === other.time && canonical(first.title) === canonical(other.title) &&
           first.kind === other.kind && Boolean(first.external) !== Boolean(other.external)) continue;
       if (possibleDecisionConflict(first,other)) collisions.push({first,other});

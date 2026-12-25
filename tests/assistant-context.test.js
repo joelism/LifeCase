@@ -50,7 +50,7 @@ test('ungrounded day and clock require information / preview; no invented date w
 test('common local agenda, task and decision queries resolve Swiss dates without model calls',()=>{
   assert.deepEqual(localContextRequest('Was steht morgen an?',now),{kind:'agenda',day});
   assert.deepEqual(localContextRequest('Wann arbeite ich morgen?',now),{kind:'agenda',day,mode:'work'});
-  assert.deepEqual(localContextRequest('Habe ich morgen einen Arzttermin?',now),{kind:'agenda',day});
+  assert.deepEqual(localContextRequest('Habe ich morgen einen Arzttermin?',now),{kind:'agenda',day,care:'medical'});
   assert.deepEqual(localContextRequest('Was muss ich morgen erledigen?',now),{kind:'tasks',day,explicitDate:true});
   assert.deepEqual(localContextRequest('Welche Entscheidungen sind offen?',now),{kind:'decisions'});
   assert.deepEqual(localContextRequest('Wie steht es um Dossier Ausbildung?',now),{kind:'case',query:'Ausbildung'});
@@ -197,4 +197,40 @@ test('decision inbox questions use the visible pending suggestions, including a 
   assert.deepEqual(localContextRequest('Wann ist mein nächster Termin?',now,'',ctx),{kind:'agenda',day:'2026-12-24',mode:'next'});
   assert.equal(localContextRequest('Verschiebe meinen Termin auf 6 Uhr',now,'',ctx),null);
   assert.equal(localContextRequest('Welche Entscheidungen sind offen?',now,'',ctx).kind,'decisions');
+});
+
+test('real calendar questions for Swiss weeks, care specialties and overlaps stay scoped and read-only',()=>{
+  const ref=new Date('2026-12-31T23:30Z'); // Friday Jan 1 in Zurich
+  const next={day:'2027-01-04',through:'2027-01-10'};
+  assert.deepEqual(localContextRequest('Welche Termine habe ich nächste Woche?',ref),{kind:'agenda',...next});
+  assert.deepEqual(localContextRequest('Wann arbeite ich nächste Woche?',ref),{kind:'agenda',...next,mode:'work'});
+  assert.deepEqual(localContextRequest('Welche Aufgaben habe ich diese Woche?',ref),{kind:'tasks',day:'2026-12-28',through:'2027-01-03',explicitDate:true});
+  assert.deepEqual(localContextRequest('Welche Termine überschneiden sich nächste Woche?',ref),{kind:'decisions',...next});
+  assert.deepEqual(localContextRequest('Welche Termine überschneiden sich morgen?',ref),{kind:'decisions',day:'2027-01-02',through:'2027-01-02'});
+  assert.equal(localContextRequest('Welche Termine habe ich diese oder nächste Woche?',ref)?.kind,'clarify');
+  assert.equal(localContextRequest('Welche Termine habe ich diese Woche oder nächste Woche?',ref)?.kind,'clarify');
+  assert.equal(localContextRequest('Trage für nächste Woche einen Arzttermin ein',ref),null);
+  assert.deepEqual(localContextRequest('Wann ist mein nächster Arzttermin?',ref),{kind:'agenda',day:'2027-01-01',mode:'next',care:'medical'});
+  assert.deepEqual(localContextRequest('Wann ist mein nächster Zahnarzttermin?',ref),{kind:'agenda',day:'2027-01-01',mode:'next',care:'dental'});
+});
+test('next care appointment returns only matching care and week range excludes dates outside it',()=>{
+  const ref=new Date('2026-12-31T23:30Z'), from='2027-01-04',through='2027-01-10';
+  const rows=[
+    row('before',{title:'Projekttermin',kind:'Termin',date:'2027-01-02',time:'09:00'}),
+    row('general',{title:'Standortgespräch',kind:'Termin',date:from,time:'08:00'}),
+    row('doctor',{title:'Arzttermin',kind:'Termin',date:from,time:'10:00'}),
+    row('shift',{title:'Filiale',kind:'Schicht',date:'2027-01-05',time:'08:00',endTime:'17:00'}),
+    row('dentist',{title:'Zahnarzttermin',kind:'Termin',date:'2027-01-06',time:'10:00'}),
+    row('due',{title:'Abgabe',kind:'Frist',date:through}),
+    row('after',{title:'Später',kind:'Termin',date:'2027-01-11',time:'10:00'}),
+    row('cancel',{title:'Arzttermin abgesagt',kind:'Termin',date:'2027-01-02',time:'11:00',status:'Abgesagt'})
+  ];
+  const agenda=calendarEntriesForSynthetic(rows);
+  const ask=q=>localAgendaSelection(agenda,localContextRequest(q,ref),ref).entries.map(item=>item.row.id);
+  assert.deepEqual(ask('Wann ist mein nächster Arzttermin?'),['doctor']);
+  assert.deepEqual(ask('Wann ist mein nächster Zahnarzttermin?'),['dentist']);
+  assert.deepEqual(ask('Welche Arzttermine habe ich nächste Woche?'),['doctor','dentist']);
+  assert.deepEqual(ask('Wann arbeite ich nächste Woche?'),['shift']);
+  assert.deepEqual(ask('Was steht nächste Woche an?'),['general','doctor','shift','dentist','due']);
+  assert.deepEqual(localTaskOverview(rows,from,true,through).due.map(item=>item.row.id),['due']);
 });

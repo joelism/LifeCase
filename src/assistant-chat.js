@@ -1,7 +1,7 @@
 import { agendaOverlap, mailProposalReply, pendingAgenda, proposalQuestion } from './assistant-agenda.js';
 import { makeWorkspace } from './assistant-workspace.js';
 import { localExistingActionRequest } from './assistant-existing-action.js';
-import { guardAssistantResult, isReadOnlyQuestion, localContextRequest, localTaskOverview, localCaseOverview, localAgendaSelection, localPreparationCandidates, uncertainInput, needsAccountFacts } from './assistant-context.js';
+import { guardAssistantResult, isReadOnlyQuestion, localContextRequest, localTaskOverview, localCaseOverview, localAgendaSelection, careScopeLabel, localPreparationCandidates, uncertainInput, needsAccountFacts } from './assistant-context.js';
 import { buildDecisionInbox } from './decision-inbox-model.js';
 import { appointmentQuestion, careIdentity, suggestAppointment } from './appointment-care.js';
 import { openAppointmentDraft, readAppointmentDraft } from './appointment-dialogs.js';
@@ -589,7 +589,9 @@ export function makeAssistant(ctx, currentAccounts) {
   }
   async function showAgenda(date, epoch, request={kind:'agenda',day:date}) {
     const nextMode=request.mode==='next';
-    const [result, mailOk] = await Promise.all([agendaFor(date,false,nextMode?30:1), ctx.refreshMailSuggestions()]);
+    const rangeMode=Boolean(request.through&&request.through>date);
+    const horizon=nextMode?30:rangeMode?Math.round((Date.parse(request.through)-Date.parse(date))/86400000):1;
+    const [result, mailOk] = await Promise.all([agendaFor(date,false,horizon), ctx.refreshMailSuggestions()]);
     if (epoch !== ctx.epoch()) return;
     const selection=localAgendaSelection(result.entries,request,new Date());
     const entries=selection.entries;
@@ -599,37 +601,40 @@ export function makeAssistant(ctx, currentAccounts) {
       const timing = item.continuation ? 'Seit ' + showDate(item.continuation.fromDate) + ', ' + item.continuation.fromTime +
         (item.continuation.until ? ' bis ' + item.continuation.until : '') :
         item.time ? item.time + (item.endTime ? ' bis ' + item.endTime : '') : item.external?.allDay?'Ganztägig':'Uhrzeit offen';
-      return (nextMode ? showDate(item.date)+' · ' : '') + timing + ' · ' +
+      return (nextMode||rangeMode ? showDate(item.displayDate||item.date)+' · ' : '') + timing + ' · ' +
         (item.external?.title ?? calendarRecordTitle(item.row)) + ' (' + source + ')' +
         (item.spacing ? ' · ' + item.spacing : '');
     };
-    const lines=entries.slice(0,8).map(format);
-    if(entries.length>8)lines.push('Weitere Einträge findest du im Kalender.');
+    const max=rangeMode?20:8;
+    const lines=entries.slice(0,max).map(format);
+    if(entries.length>max)lines.push((entries.length-max)+' weitere Einträge in diesem Zeitraum findest du im Kalender.');
     const suffix=result.incomplete?' in den erreichbaren Daten':'';
     let lead=entries.length?'Im Kalender und Arbeitsplan'+suffix+':':'Keine Kalendereinträge'+suffix+' gefunden.';
+    if(request.care)lead=entries.length?'Passende '+careScopeLabel(request.care)+'-Einträge'+suffix+':':'Keine passenden '+careScopeLabel(request.care)+'-Einträge'+suffix+' gefunden.';
     if(request.mode==='remaining')lead=entries.length?'Heute noch geplant oder offen'+suffix+':':'Keine weiteren geplanten oder offenen Einträge'+suffix+' gefunden.';
     if(request.mode==='work')lead=entries.length?'Deine eingetragenen Arbeitsschichten'+suffix+':':'Keine Arbeitsschicht'+suffix+' eingetragen. Das ist keine Bestätigung, dass du frei hast.';
     if(request.mode==='at'){
       lead=entries.length?'Um '+request.time+' Uhr passende Kalendereinträge'+suffix+':':
-        'Um '+request.time+' Uhr keinen '+(request.medical?'eindeutigen Arzttermin':'passenden Termin')+suffix+' gefunden.';
+        'Um '+request.time+' Uhr keinen '+(request.care?'passenden '+careScopeLabel(request.care):request.medical?'eindeutigen Arzttermin':'passenden Termin')+suffix+' gefunden.';
       if(selection.alternatives?.length)lines.push('Andere Einträge um diese Uhrzeit:',...selection.alternatives.slice(0,3).map(format));
       if(selection.untimed)lines.push(selection.untimed+' weitere passende Termine haben keine eingetragene Uhrzeit.');
     }
     if(nextMode){
-      lead=entries.length?'Nächster bekannter Termin bis '+showDate(selection.through)+(selection.untimed?' (Uhrzeit mancher Termine offen)':'')+':':
-        'Keinen weiteren Termin bis '+showDate(selection.through)+suffix+' gefunden.';
+      const label=careScopeLabel(request.care)||'Termin';
+      lead=entries.length?'Nächster bekannter '+label+' bis '+showDate(selection.through)+(selection.untimed?' (Uhrzeit mancher Termine offen)':'')+':':
+        'Keinen weiteren '+label+' bis '+showDate(selection.through)+suffix+' gefunden.';
       if(selection.untimed)lines.push('Für '+selection.untimed+' frühere oder gleich datierte Termine fehlt die Uhrzeit. Ihre Reihenfolge ist nicht sicher.');
     }
     if(result.incomplete)lines.push('Ein Teil der externen Kalender ist gerade nicht erreichbar. Der Überblick ist unvollständig.');
     if(!mailOk)lines.push('Offene Mailvorschläge konnten gerade nicht aktualisiert werden.');
-    if(!request.mode||request.mode==='remaining'){
+    if((!request.mode||request.mode==='remaining')&&!request.care&&!rangeMode){
       const taskContext=localTaskOverview(result.originals,date,true);
       if(taskContext.overdue.length)lines.push('Noch offen vor diesem Tag ('+taskContext.overdue.length+'): '+taskContext.overdue.slice(0,3).map(item=>calendarRecordTitle(item.row)).join(', ')+'.');
       if(taskContext.withoutDate.length)lines.push('Aufgaben ohne Datum ('+taskContext.withoutDate.length+'): '+taskContext.withoutDate.slice(0,3).map(nameOf).join(', ')+'.');
     }
     agendaDay=nextMode&&entries.length?entries[0].date:date;
     lastAgendaDate=agendaDay;
-    add('assistant', (nextMode?'':showDate(date)+'\n')+lead+'\n'+lines.join('\n'),
+    add('assistant', (nextMode?'':showDate(date)+(rangeMode?' bis '+showDate(request.through):'')+'\n')+lead+'\n'+lines.join('\n'),
       '', '', 'LifeCase hat geprüfte Kalendereinträge lokal angezeigt.');
     // Only the app displays personal proposal data. It is not added to the model transcript.
     agendaEntries = result.entries.filter(item => item.state === 'Offen');
@@ -666,7 +671,7 @@ export function makeAssistant(ctx, currentAccounts) {
       const rows=await records();
       if(epoch!==ctx.epoch())return;
       lastAgendaDate=request.day;
-      add('assistant',localTaskOverview(rows,request.day,request.explicitDate).text,'','','LifeCase hat offene Aufgaben und Fristen lokal angezeigt.');
+      add('assistant',localTaskOverview(rows,request.day,request.explicitDate,request.through).text,'','','LifeCase hat offene Aufgaben und Fristen lokal angezeigt.');
       return;
     }
     if(request.kind==='decision_appointments') {
@@ -699,20 +704,29 @@ export function makeAssistant(ctx, currentAccounts) {
       return;
     }
     if(request.kind==='decisions') {
-      const day=today();
+      const day=request.day||today();
+      const through=request.through||shiftDate(day,30);
+      const scoped=Boolean(request.through);
+      const horizon=Math.max(1,Math.round((Date.parse(through)-Date.parse(day))/86400000));
       // The assistant's decision check is independent of the selected month
       // behind its dialog. Never reuse a past month's external events as today.
-      const [result,mailOk]=await Promise.all([agendaFor(day,false,30),ctx.refreshMailSuggestions(true)]);
+      const [result,mailOk]=await Promise.all([agendaFor(day,false,horizon),ctx.refreshMailSuggestions(true)]);
       if(epoch!==ctx.epoch())return;
-      const model=buildDecisionInbox({rows:result.originals,external:result.events,suggestions:ctx.mailSuggestions(),today:day});
+      const model=buildDecisionInbox({rows:result.originals,external:result.events,suggestions:ctx.mailSuggestions().filter(item=>item.details?.date>=today()),today:day,...(scoped?{through}: {})});
       const prefix=(!mailOk||result.incomplete)?'Mindestens eine Quelle konnte nicht vollständig aktualisiert werden. Angezeigt werden nur bekannte Daten.\n':'';
-      const lines=[model.mail.length+' offene Mailvorschläge',model.deferred.length+' zurückgestellte Scans',model.collisions.length+' bekannte Zeitkonflikte (externe Kalender bis '+showDate(shiftDate(day,30))+')'];
+      const collisions=model.collisions;
+      const lines=[...(scoped?[showDate(day)+' bis '+showDate(through)]:[]),model.mail.length+' offene Mailvorschläge',...(scoped?[]:[model.deferred.length+' zurückgestellte Scans']),collisions.length+(collisions.length===30?'+':'')+' bekannte Zeitkonflikte (externe Kalender bis '+showDate(through)+')'];
       for(const entry of model.mail.slice(0,5)){
         const newer=[showDate(entry.proposal.date),entry.proposal.time].filter(Boolean).join(' ');
         const older=entry.matches.slice(0,3).map(event=>[showDate(event.date),event.time,event.source].filter(Boolean).join(' ')).join(' / ');
         lines.push(entry.title+' · '+entry.source+' · '+(older?'Vorhanden: '+older+' · Neu: ':'Vorgeschlagen: ')+newer);
       }
-      lines.push('Prüfe offene Vorschläge und Zusagen unter «Entscheidungen». Bis zu deiner Bestätigung bleibt der Kalender unverändert.');
+      const eventLabel=item=>[showDate(item.date),item.time,item.endTime&&'bis '+item.endTime,item.title,'('+item.source+')'].filter(Boolean).join(' ');
+      for (const {first,other} of collisions.slice(0,6)) {
+        lines.push('Überschneidung: '+eventLabel(first)+' / '+eventLabel(other));
+      }
+      if(collisions.length>6)lines.push('Weitere Überschneidungen findest du unter «Entscheidungen».');
+      lines.push('Prüfe offene Vorschläge und Überschneidungen unter «Entscheidungen». Bis zu deiner Bestätigung bleibt der Kalender unverändert.');
       showOtherMailQuestions=true;
       add('assistant',prefix+lines.join('\n'),'','','LifeCase hat die offenen Entscheidungen lokal angezeigt.');
     }

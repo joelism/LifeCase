@@ -1,6 +1,7 @@
 import { existingChangeSignal, explicitNewRecord } from './assistant-existing-action.js';
 import { appointmentDayQuestion, appointmentQueryFacts, calendarRecordTitle, interpretAppointment, interpretTask } from './calendar-assistant.js';
 import { dossierEntries } from './assistant-dossiers.js';
+import { careIdentity } from './appointment-care.js';
 import { calendarDayEntries, calendarOccurrenceKey } from './calendar-conflicts.js';
 import { preparationContext, preparationForRow, preparationSource } from './planning.js';
 import { displayedAgenda } from './connected-model.js';
@@ -34,6 +35,30 @@ export function isReadOnlyQuestion(input) {
   return informationRequest(text) || (!explicitMutationRequest(text) && (text.includes('?') || questionStart.test(text) || uncertainInput(text)));
 }
 const personalDomains = /\b(?:kalender|(?:arzt|zahnarzt|therapie|kontroll)?termin\p{L}*|arztbesuch|dossier\p{L}*|fall|aufgabe\p{L}*|frist\p{L}*|mail\p{L}*|dokument\p{L}*|schicht\p{L}*|erinnerung\p{L}*|arztzeugnis\p{L}*|rezept\p{L}*)\b/iu;
+// Read-only relative weeks use Monday–Sunday in Switzerland. Never route
+// "nächste Woche" to today's calendar or guess a day for multiple choices.
+function requestedWeek(text, now) {
+  const normalized=fold(text);
+  if(/\b(?:diese|nachste|kommende|letzte|vergangene) (?:oder|und) (?:diese|nachste|kommende|letzte|vergangene) woche\b/u.test(normalized))return {ambiguous:true};
+  const matches=[...normalized.matchAll(/\b(diese[rn]?|nachste[rn]?|kommende[rn]?|letzte[rn]?|vergangene[nr]?) woche\b/gu)];
+  if(!matches.length)return null;
+  const offsets=[...new Set(matches.map(m=>m[1].startsWith('diese')?0:/^(?:letzte|vergangene)/.test(m[1])?-7:7))];
+  if(offsets.length!==1)return {ambiguous:true};
+  const day=today(now), weekday=(new Date(day+'T12:00:00Z').getUTCDay()+6)%7;
+  const from=shiftDate(day, offsets[0]-weekday);
+  return {from,through:shiftDate(from,6)};
+}
+function requestedCare(text) {
+  const q=fold(text);
+  if(/\b(?:zahnarzt\w*|zahnarztin\w*)\b/u.test(q))return 'dental';
+  if(/\b(?:psychiatr\w*)\b/u.test(q))return 'psychiatry';
+  if(/\b(?:psycholog\w*|psychotherap\w*|therapie\w*)\b/u.test(q))return 'psychology';
+  if(/\b(?:arzt\w*|arztin\w*|augenarzt\w*|hausarzt\w*)\b/u.test(q))return 'medical';
+  return '';
+}
+export const careScopeLabel = scope => ({
+  dental:'Zahnarzttermin',psychiatry:'psychiatrischer Termin',psychology:'Psychologietermin',medical:'Arzttermin'
+})[scope] || '';
 // Common personal-account questions use existing local records. A query about
 // instructions, external facts or an explicitly requested change stays in normal chat.
 export function localContextRequest(input, now = new Date(), lastDay = '', context = {}) {
@@ -52,16 +77,17 @@ export function localContextRequest(input, now = new Date(), lastDay = '', conte
   const queryFacts=appointmentQueryFacts(text,now);
   const parsedDay=queryFacts.dates.length===1?queryFacts.dates[0]:'';
   const explicitTime=queryFacts.times.length===1?queryFacts.times[0]:'';
+  const week=requestedWeek(text,now);
   // A page-local question about open appointments is about pending decisions.
   // Keep explicit calendar dates and next-appointment questions on the agenda;
   // spelling variation in "offen" must not turn it into today's calendar.
   const appointmentWord=/\b(?:termin\p{L}*|mailtermin\p{L}*)\b/iu.test(text);
   const proposalWord=/\b(?:terminvorschl\p{L}*|mailtermin\p{L}*|mailvorschl\p{L}*|(?:vorgeschlagene|unbestätigte|unbestaetigte)\s+termine)\b/iu.test(text);
   const pendingWord=/\b(?:offen\p{L}*|orfen\p{L}*|ausstehend\p{L}*|unbestätigt\p{L}*|unbestaetigt\p{L}*|zu prüfen|noch nicht übernommen)\b/iu.test(text);
-  const plainPageQuestion=decisionScreen&&appointmentWord&&/^(?:bitte\s+)?(?:welche|wie viele|wieviele|zeig\p{L}*\s+mir|liste)\b/iu.test(text)&&
+  const plainPageQuestion=decisionScreen&&!week&&appointmentWord&&/^(?:bitte\s+)?(?:welche|wie viele|wieviele|zeig\p{L}*\s+mir|liste)\b/iu.test(text)&&
     !parsedDay&&!explicitTime&&!/\b(?:nächste\p{L}*|nachste\p{L}*|kommende\p{L}*|bestätigte\p{L}*|kalender|vorbereit\p{L}*)\b/iu.test(text);
   if (!/\b(?:dossier|fall|vorbereit\p{L}*|mitbring\p{L}*)\b/iu.test(text) && ((proposalWord && !/\b(?:änderung\p{L}*|widerspr\p{L}*|konflikt\p{L}*)\b/iu.test(text)) ||
-      (appointmentWord&&pendingWord&&!parsedDay&&!explicitTime&&!/\b(?:kalender|bestätigt\p{L}*)\b/iu.test(text)) || plainPageQuestion))
+      (appointmentWord&&pendingWord&&!week&&!parsedDay&&!explicitTime&&!/\b(?:kalender|bestätigt\p{L}*)\b/iu.test(text)) || plainPageQuestion))
     return {kind:'decision_appointments'};
 
   const date=dateValid(parsedDay)?parsedDay:today(now);
@@ -84,29 +110,36 @@ export function localContextRequest(input, now = new Date(), lastDay = '', conte
   }
   if (caseQuery && (/\b(?:wie|was|welch\p{L}*|offen\p{L}*|stand|status|fehl\p{L}*|ansteh\p{L}*|fällig|aufgabe\p{L}*|frist\p{L}*)\b/iu.test(text)))
     return {kind:'case',query:caseQuery};
-  if (/\b(?:mailvorschlag|mailvorschläge|terminänderung\p{L}*|widerspr\p{L}*|entscheidung\p{L}*|entscheid\p{L}*|zeitkonflikt\p{L}*)\b/iu.test(text) ||
-      /\bmail\p{L}*\b/iu.test(text)&&/\b(?:offen|geändert|prüf\p{L}*|verschob\p{L}*)\b/iu.test(text)) return {kind:'decisions'};
+  if (/\b(?:mailvorschlag|mailvorschlage|terminanderung\w*|widerspr\w*|entscheidung\w*|entscheid\w*|zeitkonflikt\w*|uberschneid\w*|doppelbuch\w*|doppelt gebucht)\b/u.test(fold(text)) ||
+      /\bmail\p{L}*\b/iu.test(text)&&/\b(?:offen|geändert|prüf\p{L}*|verschob\p{L}*)\b/iu.test(text)) {
+      if(week?.ambiguous || (week && parsedDay) || askDay)return {kind:'clarify',reply:'Für welchen Zeitraum soll ich die Konflikte prüfen?'};
+      return {kind:'decisions',...(week?{day:week.from,through:week.through}:parsedDay?{day:parsedDay,through:parsedDay}:{})};
+    }
   if (/\b(?:aufgabe\p{L}*|frist\p{L}*|wiedervorlage\p{L}*|erinnerung\p{L}*|todo\p{L}*|erledigen|nachfassen)\b/iu.test(text) ||
       /\b(?:was (?:ist|steht) noch offen|was fehlt noch|was muss ich noch)\b/iu.test(text)) {
     if (askDay) return {kind:'clarify',reply:askDay};
-    return {kind:'tasks',day,explicitDate:dateValid(parsedDay)||Boolean(prior)};
+    if(week?.ambiguous || (week && parsedDay))return {kind:'clarify',reply:'Für welche Woche oder welchen Tag meinst du die Aufgaben?'};
+    return {kind:'tasks',day:week?.from||day,explicitDate:dateValid(parsedDay)||Boolean(prior)||Boolean(week),...(week?{through:week.through}:{})};
   }
   if (/\b(?:mitbringen|unterlagen|dokument\p{L}*|gesagt|besprochen|letzten|gestern|damals)\b/iu.test(text)) return null;
-  const agendaQuestion=/\b(?:kalender|agenda|(?:arzt|zahnarzt|therapie|kontroll)?termin\p{L}*|arztbesuch|arbeitsschicht\p{L}*|schicht\p{L}*|arbeitszeit\p{L}*|arbeit\p{L}*|besprechung\p{L}*|gespräch\p{L}*)\b/iu.test(text) ||
-    /\b(?:was steht .+ an|wie sieht .+ tag\b|was habe ich .+ vor|wann bin ich frei|habe ich .+ frei|was steht an|was kommt (?:heute|morgen|übermorgen)|auf dem plan steht)\b/iu.test(text) || prior;
+  const agendaQuestion=/\b(?:kalender|agenda|psycholog\p{L}*|psychotherap\p{L}*|psychiatr\p{L}*|(?:arzt|zahnarzt|therapie|kontroll)?termin\p{L}*|arztbesuch|arbeitsschicht\p{L}*|schicht\p{L}*|arbeitszeit\p{L}*|arbeit\p{L}*|besprechung\p{L}*|gespräch\p{L}*)\b/iu.test(text) ||
+    /\b(?:was steht .+ an|wie sieht .+ tag\b|was habe ich .+ vor|wann bin ich frei|habe ich .+ frei|was steht an|was kommt (?:heute|morgen|übermorgen)|auf dem plan steht)\b/iu.test(text) || prior || (week && context.previous==='agenda');
   if (agendaQuestion) {
     if (askDay) return {kind:'clarify',reply:askDay};
-    const selectedDay=dateValid(day)?day:date;
-    if(!parsedDay && /\b(?:nächste[nrs]?|nächs?tes)\b.*\b(?:arzt|zahnarzt|therapie|kontroll)?termin\p{L}*\b/iu.test(text)) return {kind:'agenda',day:selectedDay,mode:'next'};
+    if(week?.ambiguous || (week && (parsedDay||explicitTime)))return {kind:'clarify',reply:'Meinst du einen bestimmten Tag oder die ganze Woche?'};
+    const selectedDay=week?.from||(dateValid(day)?day:date);
+    const care=requestedCare(text), scope=care?{care}:{};
+    if(!week&&!parsedDay && /\b(?:nächste[nrs]?|nächs?tes)\b/iu.test(text) && (care||appointmentWord)) return {kind:'agenda',day:selectedDay,mode:'next',...scope};
     const work=/\b(?:arbeit\p{L}*|schicht\p{L}*|frei)\b/iu.test(text)&&
       !/\b(?:termin\p{L}*|gespräch\p{L}*|besprechung\p{L}*)\b/iu.test(text);
-    if(work) return {kind:'agenda',day:selectedDay,mode:'work'};
+    if(work) return {kind:'agenda',day:selectedDay,mode:'work',...(week?{through:week.through}:{})};
+    if(week)return {kind:'agenda',day:selectedDay,through:week.through,...scope};
     if(explicitTime&&/\b(?:(?:arzt|zahnarzt|therapie|kontroll)?termin\p{L}*|arztbesuch|gespräch\p{L}*|besprechung\p{L}*)\b/iu.test(text))
       return {kind:'agenda',day:selectedDay,mode:'at',time:explicitTime,
-        medical:/\b(?:arzt|zahnarzt|therapie)(?:termin|besuch)?\b/iu.test(text)};
+        medical:/\b(?:arzt|zahnarzt|therapie)(?:termin|besuch)?\b/iu.test(text),...(care&&care!=='medical'?scope:{})};
     if(selectedDay===today(now)&&/\bheute\b/iu.test(text)&&/\b(?:noch|rest|übrig)\b/iu.test(text))
-      return {kind:'agenda',day:selectedDay,mode:'remaining'};
-    return {kind:'agenda',day:selectedDay};
+      return {kind:'agenda',day:selectedDay,mode:'remaining',...scope};
+    return {kind:'agenda',day:selectedDay,...scope};
   }
   return null;
 }
@@ -257,17 +290,17 @@ export function guardAssistantResult(result, {input='', now=new Date(), lastDate
 
 const taskKinds=new Set(['Aufgabe','Frist','Wiedervorlage','Erinnerung']);
 const taskLabel = item => (item.date?showDate(item.date)+' · ':'')+(item.time?item.time+' · ':'')+nameOf(item.row)+' ('+item.kind+')';
-export function localTaskOverview(rows, date, explicitDate=false) {
+export function localTaskOverview(rows, date, explicitDate=false, through=date) {
   const tasks=calendarEntries(rows).filter(item=>item.state==='Offen'&&taskKinds.has(item.kind));
   const withoutDate=rows.filter(row=>isActive(row)&&sectionOf(row)==='Kalender'&&taskKinds.has(value(row,'kind'))&&
     (value(row,'status')||'Offen')==='Offen'&&!value(row,'date'));
   const overdue=tasks.filter(item=>item.date<date);
-  const due=tasks.filter(item=>item.date===date);
-  const later=tasks.filter(item=>item.date>date);
+  const due=tasks.filter(item=>item.date>=date&&item.date<=through);
+  const later=tasks.filter(item=>item.date>through);
   const lines=[];
   const append=(label,list,render)=>{if(list.length)lines.push(label+' ('+list.length+'):',...list.slice(0,6).map(render),...(list.length>6?['Weitere in «Meine Woche».']:[]));};
   append('Vor '+showDate(date)+' noch offen',overdue,taskLabel);
-  append('Am '+showDate(date)+' fällig',due,taskLabel);
+  append((through===date?'Am '+showDate(date):showDate(date)+' bis '+showDate(through))+' fällig',due,taskLabel);
   append('Aufgaben ohne Datum',withoutDate,row=>nameOf(row));
   if(!explicitDate)append('Später fällig',later,taskLabel);
   return {text:lines.join('\n')||'Keine passenden offenen Aufgaben oder Fristen in LifeCase gefunden.',overdue,due,withoutDate,later};
@@ -293,6 +326,15 @@ const localClock=new Intl.DateTimeFormat('sv-SE',{hour:'2-digit',minute:'2-digit
 const appointmentKinds=new Set(['Termin','Gespräch','Arztbesuch']);
 const actualAppointment=item=>appointmentKinds.has(item.kind)&&!item.external?.lifeCasePause&&!item.external?.allDay&&item.external?.busy!==false;
 const itemTitle=item=>item.external?.title || (item.row?calendarRecordTitle(item.row):'');
+function matchesCare(item,scope) {
+  if(!scope)return true;
+  if(!actualAppointment(item))return false;
+  const title=itemTitle(item);
+  const type=careIdentity({...item.row?.fields,title}).type;
+  if(scope==='dental')return requestedCare(title)==='dental';
+  if(scope==='psychology'||scope==='psychiatry')return type===scope || requestedCare(title)===scope;
+  return item.kind==='Arztbesuch' || type==='medical' || ['medical','dental'].includes(requestedCare(title));
+}
 function ongoingOrFuture(item,day,clock) {
   if(item.continuation) return !item.continuation.until||item.continuation.until>clock;
   if(item.date!==day || !clockValid(item.time) || item.time>=clock) return true;
@@ -301,28 +343,32 @@ function ongoingOrFuture(item,day,clock) {
 export function localAgendaSelection(entries,request,now=new Date()) {
   const day=request.day, clock=localClock.format(now);
   const open=entries.filter(item=>item.state==='Offen');
-  const items=calendarDayEntries(open,day);
+  const through=dateValid(request.through)&&request.through>=day&&request.through<=shiftDate(day,30)?request.through:day;
+  const items=[];
+  for(let date=day;date<=through;date=shiftDate(date,1)){
+    items.push(...calendarDayEntries(open,date).map(item=>through===day?item:{...item,displayDate:date}));
+  }
   if(request.mode==='work') return {entries:items.filter(item=>item.kind==='Schicht')};
   if(request.mode==='remaining') return {entries:items.filter(item=>taskKinds.has(item.kind)||
-    !['Termin','Gespräch','Arztbesuch','Schicht','Pause'].includes(item.kind)||ongoingOrFuture(item,day,clock))};
+    !['Termin','Gespräch','Arztbesuch','Schicht','Pause'].includes(item.kind)||ongoingOrFuture(item,day,clock)).filter(item=>matchesCare(item,request.care))};
   if(request.mode==='at') {
     const time=request.time;
     const at=items.filter(actualAppointment).filter(item=>item.continuation?
       (!item.continuation.until||item.continuation.until>time):clockValid(item.time)&&
       (item.time===time||(item.time<time&&(item.endDate>day||clockValid(item.endTime)&&item.endTime>time))));
-    const medical=item=>item.kind==='Arztbesuch'||Boolean(item.row?.fields?.appointmentType)||
-      /\b(?:arzt|arzttermin|arztbesuch|zahnarzt|psycholog\p{L}*|therapi\p{L}*)\b/iu.test(itemTitle(item));
-    const candidates=request.medical?at.filter(medical):at;
+    const scoped=request.care||(request.medical?'medical':'');
+    const match=item=>matchesCare(item,scoped);
+    const candidates=at.filter(match);
     return {entries:candidates,alternatives:candidates.length?[]:at,
-      untimed:items.filter(actualAppointment).filter(item=>!item.continuation&&!clockValid(item.time)&&(request.medical?medical(item):true)).length};
+      untimed:items.filter(actualAppointment).filter(item=>!item.continuation&&!clockValid(item.time)&&match(item)).length};
   }
   if(request.mode==='next') {
     const end=shiftDate(day,30);
     const byKey=new Map();
-    for(const item of open.filter(actualAppointment)){
+    for(const item of open.filter(actualAppointment).filter(item=>matchesCare(item,request.care))){
       const date=item.external?.originalDate||item.date;
       const time=item.external?.originalTime??item.time;
-      if(!dateValid(date)||date<day||date>end||date===day&&clockValid(time)&&time<clock)continue;
+      if(!dateValid(date)||date<day||date>end||date===today(now)&&clockValid(time)&&time<clock)continue;
       const key=calendarOccurrenceKey(item)||(item.row?.id?'local|'+item.row.id:'');
       if(!key||byKey.has(key))continue;
       byKey.set(key,{...item,date,time});
@@ -332,7 +378,7 @@ export function localAgendaSelection(entries,request,now=new Date()) {
     const undated=ordered.filter(item=>!clockValid(item.time)&&(!first||item.date<=first.date));
     return {entries:first?[first]:undated.slice(0,3),untimed:undated.length,through:end};
   }
-  return {entries:items};
+  return {entries:items.filter(item=>matchesCare(item,request.care))};
 }
 
 export function localPreparationCandidates(rows,request,now=new Date(),dossier=null,events=[]) {

@@ -126,3 +126,14 @@ test('legacy administrative cutoff is not an open appointment even though its da
   assert.deepEqual(activeMailSuggestions([real,cutoff],'2026-12-24').map(r=>r.id),[real.id]);
   assert.equal(cutoff.details.date,'2027-01-10');
 });
+
+test('period-scoped decision overview includes overlap with a previous overnight shift but excludes later weeks',()=>{
+  const earlier={...shift,fields:{...shift.fields,date:'2027-01-10',time:'22:00',endTime:'04:00',endDate:'2027-01-11'}};
+  const first={...original,fields:{...original.fields,date:'2027-01-11',time:'02:00',endTime:'02:30'}};
+  const futureShift={...shift,id:'future-shift',fields:{...shift.fields,date:'2027-01-20'}};
+  const futureEvent={...original,id:'future-event',fields:{...original.fields,date:'2027-01-20',time:'14:00',endTime:'14:30'}};
+  const later={...proposal,id:'later-mail',details:{...proposal.details,date:'2027-01-20'}};
+  const result=buildDecisionInbox({rows:[earlier,first,futureShift,futureEvent],suggestions:[proposal,later],today:'2027-01-11',through:'2027-01-17'});
+  assert.deepEqual(result.mail.map(x=>x.id),['mail']);
+  assert.deepEqual(result.collisions.map(x=>[x.first.row.id,x.other.row.id]),[['shift','original']]);
+});
